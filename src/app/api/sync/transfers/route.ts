@@ -7,6 +7,7 @@ interface StoredBankTransfer {
   clientUuid: string;
   amountPaise: number;
   currency: string;
+  transferMode: string;
   fromAccountId?: string;
   fromAccountName: string;
   toAccountId?: string;
@@ -66,10 +67,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Both fromAccountName and toAccountName are required' }, { status: 400 });
     }
 
+    const transferMode =
+      body.transferMode === 'upi' || body.transferMode === 'cheque'
+        ? body.transferMode
+        : 'bank_transfer';
+
     const transferPayload = {
       client_uuid: clientUuid,
       amount_paise: amountPaise,
       currency: body.currency || 'INR',
+      transfer_mode: transferMode,
       from_account_id: body.fromAccountId || null,
       from_account_name: fromAccountName,
       to_account_id: body.toAccountId || null,
@@ -98,6 +105,7 @@ export async function POST(req: NextRequest) {
         if (existing) {
           const isIdentical =
             Number(existing.amount_paise) === amountPaise &&
+            (existing.transfer_mode || 'bank_transfer') === transferMode &&
             (existing.from_account_name || '') === fromAccountName &&
             (existing.to_account_name || '') === toAccountName &&
             (existing.transfer_date || '') === (body.transferDate || '') &&
@@ -168,6 +176,7 @@ export async function POST(req: NextRequest) {
       clientUuid,
       amountPaise,
       currency: body.currency || 'INR',
+      transferMode,
       fromAccountId: body.fromAccountId,
       fromAccountName,
       toAccountId: body.toAccountId,

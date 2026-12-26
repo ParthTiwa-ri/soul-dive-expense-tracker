@@ -7,6 +7,7 @@ interface StoredBankAccount {
   name: string;
   bankName?: string;
   accountLast4?: string;
+  upiId?: string;
   isActive: boolean;
   createdByUserId?: string;
   createdAt: string;
@@ -52,6 +53,7 @@ export async function POST(req: NextRequest) {
       name,
       bank_name: body.bankName ? String(body.bankName).trim() : null,
       account_last4: body.accountLast4 ? String(body.accountLast4).trim().slice(-4) : null,
+      upi_id: body.upiId ? String(body.upiId).trim() : null,
       is_active: true,
       created_by_user_id: body.createdByUserId || null,
       updated_at: new Date().toISOString(),
@@ -70,6 +72,7 @@ export async function POST(req: NextRequest) {
             (existing.name || '') === name &&
             (existing.bank_name || '') === (accountPayload.bank_name || '') &&
             (existing.account_last4 || '') === (accountPayload.account_last4 || '') &&
+            (existing.upi_id || '') === (accountPayload.upi_id || '') &&
             Boolean(existing.is_active) === true;
 
           if (isIdentical) {
@@ -129,6 +132,7 @@ export async function POST(req: NextRequest) {
       name,
       bankName: accountPayload.bank_name || undefined,
       accountLast4: accountPayload.account_last4 || undefined,
+      upiId: accountPayload.upi_id || undefined,
       isActive: true,
       createdByUserId: body.createdByUserId,
       createdAt: existing?.createdAt || now,

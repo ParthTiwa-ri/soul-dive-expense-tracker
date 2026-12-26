@@ -1,4 +1,19 @@
-import { BankAccount, BankTransfer, UserRole } from '@/types';
+import { BankAccount, BankTransfer, BankTransferMode, UserRole } from '@/types';
+
+/**
+ * Default source bank account stored silently on every new transfer so the UI
+ * stays ultra-simple while keeping the database schema 100% unchanged.
+ */
+export const DEFAULT_SOURCE_ACCOUNT_NAME = 'Soul Dive Main Account';
+
+export function formatTransferModeLabel(
+  mode: BankTransferMode | undefined,
+  isHindi = false
+): string {
+  if (mode === 'upi') return 'UPI';
+  if (mode === 'cheque') return isHindi ? 'चेक' : 'Cheque';
+  return isHindi ? 'बैंक' : 'Bank';
+}
 
 /**
  * Checks whether a profile role can view and manage the isolated Bank Transfers tab.
@@ -56,12 +71,17 @@ export function escapeCsvCell(value: string | number | undefined | null): string
 }
 
 /**
- * Display label for a saved bank account, e.g. "HDFC Current (•4821)".
+ * Display label for a saved bank account, e.g. "HDFC Current (•4821)" or "Rahul (rahul@okaxis)".
  */
-export function formatBankAccountLabel(account: Pick<BankAccount, 'name' | 'bankName' | 'accountLast4'>): string {
+export function formatBankAccountLabel(
+  account: Pick<BankAccount, 'name' | 'bankName' | 'accountLast4' | 'upiId'>
+): string {
   const base = account.name.trim();
   const last4 = account.accountLast4?.trim();
-  return last4 ? `${base} (•${last4})` : base;
+  const upi = account.upiId?.trim();
+  if (last4) return `${base} (•${last4})`;
+  if (upi) return `${base} (${upi})`;
+  return base;
 }
 
 /**
@@ -122,12 +142,13 @@ export function validateBankTransferInput(input: {
 
 /**
  * Builds CSV text (with UTF-8 BOM for Excel) from bank transfers only.
+ * All transfers originate from the default main account, so the sheet stays focused on recipient accounts.
  */
 export function buildBankTransfersCsv(transfers: BankTransfer[]): string {
   const headers = [
     'Date',
-    'From Account',
     'To Account',
+    'Mode',
     'Amount (INR)',
     'Reference / UTR',
     'Notes',
@@ -136,8 +157,8 @@ export function buildBankTransfersCsv(transfers: BankTransfer[]): string {
 
   const rows = transfers.map((t) => [
     formatShortDateDDMMYY(t.transferDate),
-    escapeCsvCell(t.fromAccountName),
     escapeCsvCell(t.toAccountName),
+    escapeCsvCell(formatTransferModeLabel(t.transferMode, false)),
     (t.amountPaise / 100).toFixed(2),
     escapeCsvCell(t.referenceNo || ''),
     escapeCsvCell(t.notes || ''),

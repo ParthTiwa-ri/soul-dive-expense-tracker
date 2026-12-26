@@ -7,6 +7,8 @@ import {
   escapeCsvCell,
   validateBankTransferInput,
   buildBankTransfersCsv,
+  formatTransferModeLabel,
+  formatBankAccountLabel,
 } from '../src/lib/bankTransferUtils';
 import { BankTransfer } from '../src/types';
 
@@ -95,7 +97,15 @@ describe('Bank Transfers Isolation & Utilities', () => {
     ];
     const csv = buildBankTransfersCsv(sample);
     expect(csv.startsWith('\uFEFF')).toBe(true);
-    expect(csv).toContain('Date,From Account,To Account,Amount (INR),Reference / UTR,Notes,Has Screenshot');
-    expect(csv).toContain('26/12/26,"HDFC Current","SBI Savings",25000.50,"UTR123456","Working capital",Yes');
+    expect(csv).toContain('Date,To Account,Mode,Amount (INR),Reference / UTR,Notes,Has Screenshot');
+    expect(csv).toContain('26/12/26,"SBI Savings","Bank",25000.50,"UTR123456","Working capital",Yes');
+  });
+
+  it('formats transfer modes and UPI account labels', () => {
+    expect(formatTransferModeLabel('upi', false)).toBe('UPI');
+    expect(formatTransferModeLabel('cheque', false)).toBe('Cheque');
+    expect(formatTransferModeLabel(undefined, false)).toBe('Bank');
+    expect(formatBankAccountLabel({ name: 'Rahul', upiId: 'rahul@okaxis' })).toBe('Rahul (rahul@okaxis)');
+    expect(formatBankAccountLabel({ name: 'HDFC', accountLast4: '4821', upiId: 'hdfc@okaxis' })).toBe('HDFC (•4821)');
   });
 });

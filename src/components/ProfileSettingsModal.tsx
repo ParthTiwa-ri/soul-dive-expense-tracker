@@ -268,11 +268,10 @@ export default function ProfileSettingsModal({
                   onToggleTransfers();
                   onClose();
                 }}
-                className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-left transition-all active:scale-[0.99] ${
-                  isTransfersOpen
-                    ? 'bg-indigo-500/25 border-indigo-400 text-white shadow-md shadow-indigo-500/15'
-                    : 'bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-400/35 text-white'
-                }`}
+                className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-left transition-all active:scale-[0.99] ${isTransfersOpen
+                  ? 'bg-indigo-500/25 border-indigo-400 text-white shadow-md shadow-indigo-500/15'
+                  : 'bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-400/35 text-white'
+                  }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-indigo-500/25 border border-indigo-400/35 text-indigo-300 flex items-center justify-center flex-shrink-0">

@@ -11,12 +11,13 @@ import {
   buildBankTransfersCsv,
   escapeHtml,
   formatShortDateDDMMYY,
+  formatTransferModeLabel,
 } from '@/lib/bankTransferUtils';
 import BankTransferModal from '@/components/BankTransferModal';
-import BankAccountsModal from '@/components/BankAccountsModal';
+import BankAccountsPage from '@/components/BankAccountsPage';
 import {
+  ArrowLeft,
   ArrowLeftRight,
-  ArrowRight,
   Plus,
   Landmark,
   Download,
@@ -31,16 +32,24 @@ import {
   ZoomIn,
   ZoomOut,
   ShieldAlert,
+  SlidersHorizontal,
+  RotateCcw,
 } from 'lucide-react';
 
 interface BankTransfersViewProps {
   transfers: BankTransfer[];
   accounts: BankAccount[];
+  onBackToExpenses?: () => void;
 }
 
 type DateFilter = 'all' | 'this_month' | 'custom';
+type TransferSection = 'list' | 'filters' | 'accounts';
 
-export default function BankTransfersView({ transfers, accounts }: BankTransfersViewProps) {
+export default function BankTransfersView({
+  transfers,
+  accounts,
+  onBackToExpenses,
+}: BankTransfersViewProps) {
   const {
     language,
     isOnline,
@@ -51,15 +60,16 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
   } = useApp();
   const isHindi = language === 'hi';
 
+  const [activeSection, setActiveSection] = useState<TransferSection>('list');
   const [searchQuery, setSearchQuery] = useState('');
   const [dateFilter, setDateFilter] = useState<DateFilter>('all');
   const [customStart, setCustomStart] = useState(getDateStringIST(-30));
   const [customEnd, setCustomEnd] = useState(getDateStringIST(0));
   const [selectedAccount, setSelectedAccount] = useState<string>('all');
+  const [selectedMode, setSelectedMode] = useState<'all' | 'bank_transfer' | 'upi' | 'cheque'>('all');
 
   const [isTransferModalOpen, setIsTransferModalOpen] = useState(false);
   const [editingTransfer, setEditingTransfer] = useState<BankTransfer | null>(null);
-  const [isAccountsModalOpen, setIsAccountsModalOpen] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
 
   const [selectedTransfer, setSelectedTransfer] = useState<BankTransfer | null>(null);
@@ -70,46 +80,88 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
   const todayIST = getDateStringIST(0);
   const currentMonthPrefix = todayIST.substring(0, 7);
 
-  // Union of saved accounts + historical account names appearing in transfers
+  // Union of saved accounts + historical recipient account names appearing in transfers
   const allAccountNames = useMemo(() => {
     const names = new Set<string>();
     for (const a of accounts) {
       if (a.name.trim()) names.add(a.name.trim());
     }
     for (const t of transfers) {
-      if (t.fromAccountName?.trim()) names.add(t.fromAccountName.trim());
       if (t.toAccountName?.trim()) names.add(t.toAccountName.trim());
     }
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [accounts, transfers]);
 
-  const filteredTransfers = useMemo(() => {
-    return transfers
-      .filter((t) => {
-        if (t.status === 'voided') return false;
+  // Date-filtered transfers (used by By Account breakdown so all accounts stay visible & percentages add to 100%)
+  const dateFilteredTransfers = useMemo(() => {
+    return transfers.filter((t) => {
+      if (t.status === 'voided') return false;
+      if (dateFilter === 'this_month') {
+        if (!t.transferDate.startsWith(currentMonthPrefix)) return false;
+      } else if (dateFilter === 'custom') {
+        if (customStart && t.transferDate < customStart) return false;
+        if (customEnd && t.transferDate > customEnd) return false;
+      }
+      return true;
+    });
+  }, [transfers, dateFilter, customStart, customEnd, currentMonthPrefix]);
 
+  const dateFilteredTotalPaise = useMemo(
+    () => dateFilteredTransfers.reduce((sum, t) => sum + t.amountPaise, 0),
+    [dateFilteredTransfers]
+  );
+
+  // Per-recipient breakdown sorted highest to lowest
+  const accountBreakdown = useMemo(() => {
+    const map = new Map<string, { name: string; totalPaise: number; count: number; lastDate: string }>();
+    for (const t of dateFilteredTransfers) {
+      const displayName = (t.toAccountName || 'Unknown').trim();
+      const key = displayName.toLowerCase();
+      const prev = map.get(key);
+      if (prev) {
+        prev.totalPaise += t.amountPaise;
+        prev.count += 1;
+        if (t.transferDate > prev.lastDate) prev.lastDate = t.transferDate;
+      } else {
+        map.set(key, {
+          name: displayName,
+          totalPaise: t.amountPaise,
+          count: 1,
+          lastDate: t.transferDate,
+        });
+      }
+    }
+    return Array.from(map.values())
+      .sort((a, b) => b.totalPaise - a.totalPaise)
+      .map((item) => ({
+        ...item,
+        percentage:
+          dateFilteredTotalPaise > 0
+            ? Math.round((item.totalPaise / dateFilteredTotalPaise) * 100)
+            : 0,
+      }));
+  }, [dateFilteredTransfers, dateFilteredTotalPaise]);
+
+  const filteredTransfers = useMemo(() => {
+    return dateFilteredTransfers
+      .filter((t) => {
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
-          const matchFrom = (t.fromAccountName || '').toLowerCase().includes(q);
           const matchTo = (t.toAccountName || '').toLowerCase().includes(q);
           const matchRef = (t.referenceNo || '').toLowerCase().includes(q);
           const matchNotes = (t.notes || '').toLowerCase().includes(q);
-          if (!matchFrom && !matchTo && !matchRef && !matchNotes) return false;
-        }
-
-        if (dateFilter === 'this_month') {
-          if (!t.transferDate.startsWith(currentMonthPrefix)) return false;
-        } else if (dateFilter === 'custom') {
-          if (customStart && t.transferDate < customStart) return false;
-          if (customEnd && t.transferDate > customEnd) return false;
+          if (!matchTo && !matchRef && !matchNotes) return false;
         }
 
         if (selectedAccount !== 'all') {
           const target = selectedAccount.toLowerCase();
-          if (
-            t.fromAccountName.toLowerCase() !== target &&
-            t.toAccountName.toLowerCase() !== target
-          ) {
+          if (t.toAccountName.toLowerCase() !== target) {
+            return false;
+          }
+        }
+
+        if (selectedMode !== 'all') {
+          if ((t.transferMode || 'bank_transfer') !== selectedMode) {
             return false;
           }
         }
@@ -121,7 +173,7 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
         if (dateDiff !== 0) return dateDiff;
         return new Date(b.deviceCreatedAt).getTime() - new Date(a.deviceCreatedAt).getTime();
       });
-  }, [transfers, searchQuery, dateFilter, customStart, customEnd, selectedAccount, currentMonthPrefix]);
+  }, [dateFilteredTransfers, searchQuery, selectedAccount, selectedMode]);
 
   const totalPaise = useMemo(
     () => filteredTransfers.reduce((sum, t) => sum + t.amountPaise, 0),
@@ -273,8 +325,8 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
         <tr>
           <th class="center" style="width: 30px;">#</th>
           <th style="width: 72px;">${isHindi ? 'तारीख' : 'Date'}</th>
-          <th>${isHindi ? 'किस खाते से (From)' : 'From Account'}</th>
           <th>${isHindi ? 'किस खाते में (To)' : 'To Account'}</th>
+          <th class="center" style="width: 60px;">${isHindi ? 'माध्यम' : 'Mode'}</th>
           <th>${isHindi ? 'UTR / रेफरेंस' : 'UTR / Ref'}</th>
           <th>${isHindi ? 'नोट' : 'Notes'}</th>
           <th class="num" style="width: 95px;">${isHindi ? 'रकम (₹)' : 'Amount (₹)'}</th>
@@ -282,20 +334,20 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
       </thead>
       <tbody>
         ${filteredTransfers
-          .map(
-            (t, idx) => `
+        .map(
+          (t, idx) => `
           <tr>
             <td class="center">${idx + 1}</td>
             <td>${formatShortDateDDMMYY(t.transferDate)}</td>
-            <td style="font-weight: 600;">${escapeHtml(t.fromAccountName)}</td>
             <td style="font-weight: 600;">${escapeHtml(t.toAccountName)}</td>
+            <td class="center" style="font-size: 10px; font-weight: 700;">${escapeHtml(formatTransferModeLabel(t.transferMode, isHindi))}</td>
             <td>${escapeHtml(t.referenceNo || '—')}</td>
             <td>${escapeHtml(t.notes || '—')}</td>
             <td class="num" style="font-weight: 700;">₹${(t.amountPaise / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}</td>
           </tr>
         `
-          )
-          .join('')}
+        )
+        .join('')}
         <tr class="total-row">
           <td colspan="6" style="text-align: right; padding-right: 12px;">${isHindi ? 'कुल योग (Grand Total):' : 'Grand Total:'}</td>
           <td class="num">₹${totalINR}</td>
@@ -356,8 +408,62 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
     }
   };
 
+  const activeFiltersCount = useMemo(() => {
+    let count = 0;
+    if (searchQuery.trim()) count++;
+    if (dateFilter !== 'all') count++;
+    if (selectedMode !== 'all') count++;
+    if (selectedAccount !== 'all') count++;
+    return count;
+  }, [searchQuery, dateFilter, selectedMode, selectedAccount]);
+
+  const resetAllFilters = () => {
+    setSearchQuery('');
+    setDateFilter('all');
+    setSelectedMode('all');
+    setSelectedAccount('all');
+  };
+
   return (
     <div className="space-y-4 pb-6">
+      {/* Single contextual native header row */}
+      <div className="flex items-center gap-2.5 px-0.5">
+        <button
+          type="button"
+          onClick={() => {
+            if (activeSection === 'accounts') {
+              setActiveSection('list');
+            } else {
+              onBackToExpenses?.();
+            }
+          }}
+          aria-label={
+            activeSection === 'accounts'
+              ? isHindi ? 'ट्रांसफर पर लौटें' : 'Back to Transfers'
+              : isHindi ? 'खर्च पर लौटें' : 'Back to Expenses'
+          }
+          className="w-8 h-8 rounded-full bg-white border border-slate-200 hover:border-indigo-300 text-slate-700 hover:text-indigo-700 flex items-center justify-center shadow-xs active:scale-95 transition-all flex-shrink-0"
+        >
+          <ArrowLeft className="w-4 h-4 stroke-[2.5px]" />
+        </button>
+        <h2 className="text-lg font-black text-indigo-950 truncate">
+          {activeSection === 'accounts'
+            ? isHindi ? 'बैंक खाते' : 'Bank Accounts'
+            : isHindi ? 'बैंक ट्रांसफर' : 'Bank Transfers'}
+        </h2>
+      </div>
+
+      {activeSection === 'accounts' ? (
+        <BankAccountsPage
+          accounts={accounts}
+          transfers={transfers}
+          onViewAccountTransfers={(accName) => {
+            setSelectedAccount(accName);
+            setActiveSection('list');
+          }}
+        />
+      ) : (
+        <>
       {/* 1. Distinct Indigo Summary Hero Card */}
       <div className="bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-lg border border-indigo-800/40 relative">
         <div className="flex items-start justify-between gap-2 mb-3">
@@ -375,12 +481,8 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
               {selectedAccountStats && (
                 <span>
                   {' • '}
-                  <span className="text-emerald-300 font-bold">
-                    +{formatINR(selectedAccountStats.inPaise)}
-                  </span>
-                  {' / '}
-                  <span className="text-rose-300 font-bold">
-                    -{formatINR(selectedAccountStats.outPaise)}
+                  <span className="text-indigo-200 font-bold">
+                    {selectedAccount}
                   </span>
                 </span>
               )}
@@ -414,7 +516,7 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
 
           <button
             type="button"
-            onClick={() => setIsAccountsModalOpen(true)}
+            onClick={() => setActiveSection('accounts')}
             className="py-2.5 px-3 rounded-2xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all"
           >
             <Landmark className="w-4 h-4 text-indigo-300" />
@@ -487,201 +589,372 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
         </div>
       )}
 
-      {/* 2. Search & Filters */}
-      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-2.5">
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={isHindi ? 'खाता, UTR या नोट खोजें...' : 'Search account, UTR, or notes...'}
-            className="w-full pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold outline-none"
-          />
-          {searchQuery && (
+      {/* Section Toggle: Transfers vs Filters (keeps main Transfers list completely clean) */}
+      <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-indigo-50/80 border border-indigo-100">
+        <button
+          type="button"
+          onClick={() => setActiveSection('list')}
+          className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${activeSection === 'list'
+            ? 'bg-white text-indigo-900 shadow-sm'
+            : 'text-indigo-700/70 hover:text-indigo-900'
+            }`}
+        >
+          <ArrowLeftRight className="w-3.5 h-3.5" />
+          <span>{isHindi ? 'ट्रांसफर' : 'Transfers'}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSection('filters')}
+          className={`py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all ${activeSection === 'filters'
+            ? 'bg-white text-indigo-900 shadow-sm'
+            : 'text-indigo-700/70 hover:text-indigo-900'
+            }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+          <span>{isHindi ? 'फिल्टर' : 'Filters'}</span>
+          {activeFiltersCount > 0 && (
+            <span className="min-w-[18px] h-[16px] px-1 rounded-full bg-indigo-600 text-white text-[10px] leading-none font-black inline-flex items-center justify-center">
+              {activeFiltersCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Active Filter Pills (shown on Transfers tab ONLY when a filter is applied) */}
+      {activeSection === 'list' && activeFiltersCount > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-0.5">
+          {searchQuery.trim() && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-bold">
+              <span>&ldquo;{searchQuery.trim()}&rdquo;</span>
+              <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
+          {dateFilter !== 'all' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-bold">
+              <span>
+                {dateFilter === 'this_month'
+                  ? isHindi ? 'इस महीने' : 'This Month'
+                  : `${formatShortDateDDMMYY(customStart)} - ${formatShortDateDDMMYY(customEnd)}`}
+              </span>
+              <button type="button" onClick={() => setDateFilter('all')} aria-label="Clear date filter">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
+          {selectedMode !== 'all' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-900 border border-emerald-200 text-[11px] font-bold">
+              <span>{formatTransferModeLabel(selectedMode, isHindi)}</span>
+              <button type="button" onClick={() => setSelectedMode('all')} aria-label="Clear mode filter">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
+          {selectedAccount !== 'all' && (
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-900 border border-indigo-200 text-[11px] font-bold">
+              <Landmark className="w-3 h-3 text-indigo-600" />
+              <span>{selectedAccount}</span>
+              <button type="button" onClick={() => setSelectedAccount('all')} aria-label="Clear account filter">
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="text-[11px] font-bold text-slate-500 hover:text-rose-600 px-1.5 py-0.5 ml-auto"
+          >
+            {isHindi ? 'सभी हटाएं' : 'Clear all'}
+          </button>
+        </div>
+      )}
+
+      {/* 3B. Dedicated Filters Tab */}
+      {activeSection === 'filters' ? (
+        <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-xs space-y-5">
+          {/* Search */}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              {isHindi ? 'खोजें (Search)' : 'Search'}
+            </label>
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isHindi ? 'खाता, UTR या नोट खोजें...' : 'Search account, UTR, or notes...'}
+                className="w-full pl-10 pr-9 py-2.5 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold text-slate-900 outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Date Range */}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              {isHindi ? 'तारीख (Date Range)' : 'Date Range'}
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {([
+                { id: 'all', labelEn: 'All', labelHi: 'सभी' },
+                { id: 'this_month', labelEn: 'This Month', labelHi: 'इस महीने' },
+                { id: 'custom', labelEn: 'Custom', labelHi: 'तारीख चुनें' },
+              ] as { id: DateFilter; labelEn: string; labelHi: string }[]).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setDateFilter(p.id)}
+                  className={`py-2.5 px-2 rounded-xl text-xs font-bold border transition-all ${dateFilter === p.id
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                >
+                  {isHindi ? p.labelHi : p.labelEn}
+                </button>
+              ))}
+            </div>
+
+            {dateFilter === 'custom' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mt-3">
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {isHindi ? 'से (From)' : 'From'}
+                  </label>
+                  <input
+                    type="date"
+                    value={customStart}
+                    onChange={(e) => setCustomStart(e.target.value)}
+                    className="block w-full min-w-0 max-w-full h-[40px] appearance-none px-3 py-2 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                  />
+                </div>
+                <div className="min-w-0">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    {isHindi ? 'तक (To)' : 'To'}
+                  </label>
+                  <input
+                    type="date"
+                    value={customEnd}
+                    onChange={(e) => setCustomEnd(e.target.value)}
+                    className="block w-full min-w-0 max-w-full h-[40px] appearance-none px-3 py-2 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Transfer Mode */}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              {isHindi ? 'माध्यम (Transfer Mode)' : 'Transfer Mode'}
+            </label>
+            <div className="grid grid-cols-4 gap-1.5">
+              {([
+                { id: 'all' as const, labelEn: 'All', labelHi: 'सभी' },
+                { id: 'bank_transfer' as const, labelEn: 'Bank', labelHi: 'बैंक' },
+                { id: 'upi' as const, labelEn: 'UPI', labelHi: 'UPI' },
+                { id: 'cheque' as const, labelEn: 'Cheque', labelHi: 'चेक' },
+              ]).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setSelectedMode(m.id)}
+                  className={`py-2.5 px-1.5 rounded-xl text-xs font-bold border transition-all ${selectedMode === m.id
+                    ? m.id === 'upi'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : m.id === 'cheque'
+                      ? 'bg-amber-500 text-white border-amber-500 shadow-xs'
+                      : 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                >
+                  {isHindi ? m.labelHi : m.labelEn}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Recipient Account */}
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+              {isHindi ? 'खाता (Account)' : 'Account'}
+            </label>
+            <select
+              value={selectedAccount}
+              onChange={(e) => setSelectedAccount(e.target.value)}
+              className="w-full h-[42px] px-3 py-2 bg-slate-50 border border-slate-200 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-800 outline-none"
+            >
+              <option value="all">{isHindi ? 'सभी खाते (All Accounts)' : 'All Accounts'}</option>
+              {allAccountNames.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Actions */}
+          <div className="flex items-center gap-2.5 pt-1">
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+              onClick={resetAllFilters}
+              className="py-3 px-4 rounded-2xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5"
             >
-              <X className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>{isHindi ? 'रीसेट' : 'Reset'}</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveSection('list')}
+              className="flex-1 py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-md shadow-indigo-600/20 active:scale-98 transition-all"
+            >
+              {isHindi
+                ? `परिणाम देखें (${filteredTransfers.length})`
+                : `Show Results (${filteredTransfers.length})`}
+            </button>
+          </div>
+        </div>
+      ) : (
+        /* 3C. Transfer List Grouped by Date */
+        <div className="space-y-3">
+          {groupedTransfers.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-500 flex items-center justify-center mx-auto mb-3">
+                <ArrowLeftRight className="w-6 h-6" />
+              </div>
+              <p className="text-sm font-bold text-slate-800">
+                {isHindi ? 'कोई बैंक ट्रांसफर नहीं मिला' : 'No bank transfers yet'}
+              </p>
+              <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
+                {isHindi
+                  ? 'यहाँ दर्ज किए गए बैंक-टू-बैंक ट्रांसफर आपके मासिक खर्च या बहीखाते में नहीं जुड़ेंगे।'
+                  : 'Transfers recorded here stay completely separate from your expenses, ledger, and monthly reports.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTransfer(null);
+                  setIsTransferModalOpen(true);
+                }}
+                className="mt-4 px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
+              >
+                <Plus className="w-4 h-4" />
+                <span>{isHindi ? 'पहला ट्रांसफर जोड़ें' : 'Add First Transfer'}</span>
+              </button>
+            </div>
+          ) : (
+            groupedTransfers.map((group) => (
+              <div key={group.date} className="space-y-2">
+                <div className="sticky top-[64px] z-10 py-1.5 px-3.5 bg-indigo-50/95 backdrop-blur-md rounded-xl border border-indigo-100 flex items-center justify-between text-xs font-bold text-indigo-950">
+                  <span>
+                    {group.label}{' '}
+                    <span className="text-[10px] text-indigo-600 font-semibold">
+                      ({group.items.length})
+                    </span>
+                  </span>
+                  <span className="font-black tracking-tight">{formatINR(group.totalPaise)}</span>
+                </div>
+
+                <div className="space-y-2">
+                  {group.items.map((trf) => (
+                    <div
+                      key={trf.clientUuid}
+                      onClick={() => {
+                        setSelectedTransfer(trf);
+                        setConfirmDelete(false);
+                      }}
+                      className="bg-white p-3.5 rounded-2xl border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
+                    >
+                      {trf.hasReceipt && trf.receiptDataUrl ? (
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setZoomImageUrl(trf.receiptDataUrl || null);
+                            setIsZoomed(false);
+                          }}
+                          className="w-11 h-11 rounded-xl overflow-hidden border border-indigo-200 flex-shrink-0 bg-slate-100"
+                        >
+                          <img
+                            src={trf.receiptDataUrl}
+                            alt="Screenshot"
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      ) : (
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
+                          <ArrowLeftRight className="w-4 h-4" />
+                        </div>
+                      )}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-sm font-extrabold text-slate-900 truncate">
+                            {trf.toAccountName}
+                          </p>
+                          <span
+                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wide flex-shrink-0 ${
+                              trf.transferMode === 'upi'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : trf.transferMode === 'cheque'
+                                ? 'bg-amber-100 text-amber-800'
+                                : 'bg-indigo-100 text-indigo-800'
+                            }`}
+                          >
+                            {formatTransferModeLabel(trf.transferMode, isHindi)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                          <span>{formatShortDateDDMMYY(trf.transferDate)}</span>
+                          {trf.referenceNo && <span> • UTR: {trf.referenceNo}</span>}
+                          {trf.notes && <span> • {trf.notes}</span>}
+                        </p>
+                      </div>
+
+                      <div className="text-right flex-shrink-0">
+                        <p className="text-base font-black text-indigo-950 tracking-tight">
+                          {formatINR(trf.amountPaise)}
+                        </p>
+                        {trf.syncStatus !== 'synced' && (
+                          <span
+                            className={`inline-block w-2 h-2 rounded-full ${trf.syncStatus === 'failed' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'
+                              }`}
+                            title={trf.syncStatus}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))
           )}
         </div>
+      )}
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {([
-            { id: 'all', labelEn: 'All', labelHi: 'सभी' },
-            { id: 'this_month', labelEn: 'This Month', labelHi: 'इस महीने' },
-            { id: 'custom', labelEn: 'Custom', labelHi: 'तारीख चुनें' },
-          ] as { id: DateFilter; labelEn: string; labelHi: string }[]).map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => setDateFilter(p.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all ${
-                dateFilter === p.id
-                  ? 'bg-indigo-600 text-white border-indigo-600'
-                  : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
-              }`}
-            >
-              {isHindi ? p.labelHi : p.labelEn}
-            </button>
-          ))}
+        </>
+      )}
 
-          <select
-            value={selectedAccount}
-            onChange={(e) => setSelectedAccount(e.target.value)}
-            className="ml-auto px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none max-w-[170px] truncate"
-          >
-            <option value="all">{isHindi ? 'सभी खाते' : 'All Accounts'}</option>
-            {allAccountNames.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {dateFilter === 'custom' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-            <input
-              type="date"
-              value={customStart}
-              onChange={(e) => setCustomStart(e.target.value)}
-              className="block w-full min-w-0 max-w-full h-[38px] appearance-none px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
-            />
-            <input
-              type="date"
-              value={customEnd}
-              onChange={(e) => setCustomEnd(e.target.value)}
-              className="block w-full min-w-0 max-w-full h-[38px] appearance-none px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
-            />
-          </div>
-        )}
-      </div>
-
-      {/* 3. Transfer List Grouped by Date */}
-      <div className="space-y-3">
-        {groupedTransfers.length === 0 ? (
-          <div className="bg-white rounded-3xl border border-slate-200 p-8 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-500 flex items-center justify-center mx-auto mb-3">
-              <ArrowLeftRight className="w-6 h-6" />
-            </div>
-            <p className="text-sm font-bold text-slate-800">
-              {isHindi ? 'कोई बैंक ट्रांसफर नहीं मिला' : 'No bank transfers yet'}
-            </p>
-            <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto">
-              {isHindi
-                ? 'यहाँ दर्ज किए गए बैंक-टू-बैंक ट्रांसफर आपके मासिक खर्च या बहीखाते में नहीं जुड़ेंगे।'
-                : 'Transfers recorded here stay completely separate from your expenses, ledger, and monthly reports.'}
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setEditingTransfer(null);
-                setIsTransferModalOpen(true);
-              }}
-              className="mt-4 px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{isHindi ? 'पहला ट्रांसफर जोड़ें' : 'Add First Transfer'}</span>
-            </button>
-          </div>
-        ) : (
-          groupedTransfers.map((group) => (
-            <div key={group.date} className="space-y-2">
-              <div className="sticky top-[64px] z-10 py-1.5 px-3.5 bg-indigo-50/95 backdrop-blur-md rounded-xl border border-indigo-100 flex items-center justify-between text-xs font-bold text-indigo-950">
-                <span>
-                  {group.label}{' '}
-                  <span className="text-[10px] text-indigo-600 font-semibold">
-                    ({group.items.length})
-                  </span>
-                </span>
-                <span className="font-black tracking-tight">{formatINR(group.totalPaise)}</span>
-              </div>
-
-              <div className="space-y-2">
-                {group.items.map((trf) => (
-                  <div
-                    key={trf.clientUuid}
-                    onClick={() => {
-                      setSelectedTransfer(trf);
-                      setConfirmDelete(false);
-                    }}
-                    className="bg-white p-3.5 rounded-2xl border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
-                  >
-                    {trf.hasReceipt && trf.receiptDataUrl ? (
-                      <div
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setZoomImageUrl(trf.receiptDataUrl || null);
-                          setIsZoomed(false);
-                        }}
-                        className="w-11 h-11 rounded-xl overflow-hidden border border-indigo-200 flex-shrink-0 bg-slate-100"
-                      >
-                        <img
-                          src={trf.receiptDataUrl}
-                          alt="Screenshot"
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                    ) : (
-                      <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
-                        <ArrowLeftRight className="w-4 h-4" />
-                      </div>
-                    )}
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                        <span className="truncate">{trf.fromAccountName}</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-indigo-500 flex-shrink-0" />
-                        <span className="truncate">{trf.toAccountName}</span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                        <span>{formatShortDateDDMMYY(trf.transferDate)}</span>
-                        {trf.referenceNo && <span> • UTR: {trf.referenceNo}</span>}
-                        {trf.notes && <span> • {trf.notes}</span>}
-                      </p>
-                    </div>
-
-                    <div className="text-right flex-shrink-0">
-                      <p className="text-base font-black text-indigo-950 tracking-tight">
-                        {formatINR(trf.amountPaise)}
-                      </p>
-                      {trf.syncStatus !== 'synced' && (
-                        <span
-                          className={`inline-block w-2 h-2 rounded-full ${
-                            trf.syncStatus === 'failed' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'
-                          }`}
-                          title={trf.syncStatus}
-                        />
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* Transfer Create / Edit Modal */}
+      {/* Transfer Create / Edit Modal (kept mounted across all sections so center + always works) */}
       <BankTransferModal
         isOpen={isTransferModalOpen}
         onClose={() => {
           setIsTransferModalOpen(false);
           setEditingTransfer(null);
         }}
+        onSaved={() => {
+          setActiveSection('list');
+        }}
         accounts={accounts}
         editingTransfer={editingTransfer}
-      />
-
-      {/* Manage Bank Accounts Modal */}
-      <BankAccountsModal
-        isOpen={isAccountsModalOpen}
-        onClose={() => setIsAccountsModalOpen(false)}
-        accounts={accounts}
       />
 
       {/* Transfer Details Modal */}
@@ -709,14 +982,26 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
                   <p className="text-3xl font-black text-indigo-950">
                     {formatINR(selectedTransfer.amountPaise, selectedTransfer.amountPaise % 100 !== 0)}
                   </p>
-                  <div className="flex items-center justify-center gap-2 mt-2 text-sm font-bold text-indigo-900">
-                    <span>{selectedTransfer.fromAccountName}</span>
-                    <ArrowRight className="w-4 h-4 text-indigo-500" />
-                    <span>{selectedTransfer.toAccountName}</span>
-                  </div>
+                  <p className="text-sm font-bold text-indigo-900 mt-2">
+                    {selectedTransfer.toAccountName}
+                  </p>
                 </div>
 
                 <div className="space-y-2.5 text-xs">
+                  <div className="flex justify-between py-2 border-b border-slate-100">
+                    <span className="text-slate-500 font-semibold">{isHindi ? 'माध्यम' : 'Mode'}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-black uppercase ${
+                        selectedTransfer.transferMode === 'upi'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : selectedTransfer.transferMode === 'cheque'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-indigo-100 text-indigo-800'
+                      }`}
+                    >
+                      {formatTransferModeLabel(selectedTransfer.transferMode, isHindi)}
+                    </span>
+                  </div>
                   <div className="flex justify-between py-2 border-b border-slate-100">
                     <span className="text-slate-500 font-semibold">{isHindi ? 'तारीख' : 'Date'}</span>
                     <span className="font-bold text-slate-900">
@@ -854,9 +1139,8 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
                 e.stopPropagation();
                 setIsZoomed((z) => !z);
               }}
-              className={`max-w-full max-h-[85vh] object-contain rounded-xl transition-transform duration-200 ${
-                isZoomed ? 'scale-150 cursor-zoom-out' : 'scale-100 cursor-zoom-in'
-              }`}
+              className={`max-w-full max-h-[85vh] object-contain rounded-xl transition-transform duration-200 ${isZoomed ? 'scale-150 cursor-zoom-out' : 'scale-100 cursor-zoom-in'
+                }`}
             />
           </div>,
           document.body

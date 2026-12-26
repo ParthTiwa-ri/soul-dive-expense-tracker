@@ -99,6 +99,7 @@ export async function pullRemoteBankAccounts(): Promise<number> {
       const remoteName = r.name || '';
       const remoteBankName = r.bank_name !== undefined ? r.bank_name : r.bankName;
       const remoteLast4 = r.account_last4 !== undefined ? r.account_last4 : r.accountLast4;
+      const remoteUpiId = r.upi_id !== undefined ? r.upi_id : r.upiId;
 
       if (!existing) {
         const acc: BankAccount = {
@@ -107,6 +108,7 @@ export async function pullRemoteBankAccounts(): Promise<number> {
           name: remoteName,
           bankName: remoteBankName || undefined,
           accountLast4: remoteLast4 || undefined,
+          upiId: remoteUpiId || undefined,
           isActive: true,
           createdByUserId: r.created_by_user_id || r.createdByUserId,
           createdAt: r.created_at || r.createdAt || new Date().toISOString(),
@@ -119,13 +121,15 @@ export async function pullRemoteBankAccounts(): Promise<number> {
         const hasChanged =
           (remoteName && remoteName !== existing.name) ||
           (remoteBankName ?? undefined) !== existing.bankName ||
-          (remoteLast4 ?? undefined) !== existing.accountLast4;
+          (remoteLast4 ?? undefined) !== existing.accountLast4 ||
+          (remoteUpiId ?? undefined) !== existing.upiId;
         if (hasChanged) {
           await db.bankAccounts.update(clientUuid, {
             id: r.id || existing.id,
             name: remoteName || existing.name,
             bankName: remoteBankName || undefined,
             accountLast4: remoteLast4 || undefined,
+            upiId: remoteUpiId || undefined,
             updatedAt: r.updated_at || r.updatedAt,
           });
           pulledCount++;
@@ -176,6 +180,7 @@ export async function pullRemoteBankTransfers(): Promise<number> {
 
       const existing = await db.bankTransfers.get(clientUuid);
       const remoteAmount = Number(r.amountPaise ?? r.amount_paise);
+      const remoteMode = r.transferMode ?? r.transfer_mode ?? 'bank_transfer';
       const remoteFrom = r.fromAccountName ?? r.from_account_name ?? '';
       const remoteTo = r.toAccountName ?? r.to_account_name ?? '';
       const remoteDate = r.transferDate ?? r.transfer_date ?? getTodayIST();
@@ -196,6 +201,7 @@ export async function pullRemoteBankTransfers(): Promise<number> {
           clientUuid,
           amountPaise: remoteAmount,
           currency: r.currency || 'INR',
+          transferMode: remoteMode,
           fromAccountId: r.fromAccountId ?? r.from_account_id ?? undefined,
           fromAccountName: remoteFrom,
           toAccountId: r.toAccountId ?? r.to_account_id ?? undefined,
@@ -218,6 +224,7 @@ export async function pullRemoteBankTransfers(): Promise<number> {
       } else if (existing.syncStatus === 'synced') {
         const hasChanged =
           (remoteAmount > 0 && remoteAmount !== existing.amountPaise) ||
+          (remoteMode && remoteMode !== (existing.transferMode || 'bank_transfer')) ||
           (remoteFrom && remoteFrom !== existing.fromAccountName) ||
           (remoteTo && remoteTo !== existing.toAccountName) ||
           (remoteDate && remoteDate !== existing.transferDate) ||
@@ -230,6 +237,7 @@ export async function pullRemoteBankTransfers(): Promise<number> {
           await db.bankTransfers.update(clientUuid, {
             id: r.id || existing.id,
             amountPaise: remoteAmount > 0 ? remoteAmount : existing.amountPaise,
+            transferMode: remoteMode,
             fromAccountId: r.fromAccountId ?? r.from_account_id ?? existing.fromAccountId,
             fromAccountName: remoteFrom || existing.fromAccountName,
             toAccountId: r.toAccountId ?? r.to_account_id ?? existing.toAccountId,
@@ -296,6 +304,7 @@ export async function syncBankTransfers(): Promise<{ syncedCount: number; failed
             name: acc.name,
             bankName: acc.bankName,
             accountLast4: acc.accountLast4,
+            upiId: acc.upiId,
             isActive: acc.isActive,
             createdByUserId: acc.createdByUserId,
           }),
@@ -349,6 +358,7 @@ export async function syncBankTransfers(): Promise<{ syncedCount: number; failed
             clientUuid: trf.clientUuid,
             amountPaise: trf.amountPaise,
             currency: trf.currency,
+            transferMode: trf.transferMode || 'bank_transfer',
             fromAccountId: trf.fromAccountId,
             fromAccountName: trf.fromAccountName,
             toAccountId: trf.toAccountId,
@@ -439,6 +449,7 @@ export async function applyRemoteTransferRealtimeEvent(
         name: row.name || '',
         bankName: row.bank_name || undefined,
         accountLast4: row.account_last4 || undefined,
+        upiId: row.upi_id || undefined,
         isActive: true,
         createdByUserId: row.created_by_user_id || undefined,
         createdAt: row.created_at || new Date().toISOString(),
@@ -450,6 +461,7 @@ export async function applyRemoteTransferRealtimeEvent(
         name: row.name || existing.name,
         bankName: row.bank_name || undefined,
         accountLast4: row.account_last4 || undefined,
+        upiId: row.upi_id || undefined,
         updatedAt: row.updated_at || undefined,
       });
     }
@@ -476,6 +488,7 @@ export async function applyRemoteTransferRealtimeEvent(
       clientUuid,
       amountPaise: Number(row.amount_paise ?? row.amountPaise),
       currency: row.currency || 'INR',
+      transferMode: row.transfer_mode || 'bank_transfer',
       fromAccountId: row.from_account_id || undefined,
       fromAccountName: row.from_account_name || '',
       toAccountId: row.to_account_id || undefined,
@@ -496,6 +509,7 @@ export async function applyRemoteTransferRealtimeEvent(
   } else if (existing.syncStatus === 'synced') {
     await db.bankTransfers.update(clientUuid, {
       amountPaise: Number(row.amount_paise ?? row.amountPaise) || existing.amountPaise,
+      transferMode: row.transfer_mode || existing.transferMode || 'bank_transfer',
       fromAccountId: row.from_account_id || existing.fromAccountId,
       fromAccountName: row.from_account_name || existing.fromAccountName,
       toAccountId: row.to_account_id || existing.toAccountId,

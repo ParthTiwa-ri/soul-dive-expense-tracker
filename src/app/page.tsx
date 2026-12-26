@@ -151,7 +151,7 @@ export default function HomePage() {
         }
       />
 
-      <main className="flex-1 max-w-lg w-full mx-auto p-4 pb-28">
+      <main className={`flex-1 max-w-lg w-full mx-auto p-4 ${activeTab === 'transfers' ? 'pb-12' : 'pb-28'}`}>
         {/* Offline Alert Banner */}
         {!isOnline && (
           <div className="mb-4 p-3.5 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex items-center justify-between text-xs text-amber-900 font-medium animate-in fade-in">
@@ -291,12 +291,10 @@ export default function HomePage() {
         {/* TAB 5: ISOLATED BANK-TO-BANK TRANSFERS (OWNER / SUPER ADMIN ONLY) */}
         {activeTab === 'transfers' && isOwnerOrSuper && (
           <div className="animate-in fade-in duration-200">
-            <h2 className="text-lg font-black text-indigo-950 mb-3 px-1">
-              {isHindi ? 'बैंक ट्रांसफर रजिस्टर' : 'Bank Transfers'}
-            </h2>
             <BankTransfersView
               transfers={liveBankTransfers || []}
               accounts={liveBankAccounts || []}
+              onBackToExpenses={() => setActiveTab('entry')}
             />
           </div>
         )}
@@ -329,12 +327,14 @@ export default function HomePage() {
         </div>
       )}
 
-      {/* Thumb-Zone Bottom Navigation */}
-      <BottomNav
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        pendingApprovalsCount={pendingApprovalsCount}
-      />
+      {/* Thumb-Zone Bottom Navigation (hidden inside Bank Transfers, which renders its own dedicated navbar) */}
+      {activeTab !== 'transfers' && (
+        <BottomNav
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          pendingApprovalsCount={pendingApprovalsCount}
+        />
+      )}
     </div>
   );
 }

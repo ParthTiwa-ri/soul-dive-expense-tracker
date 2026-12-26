@@ -135,12 +135,15 @@ export interface AuditLogEntry {
   createdAt: string;
 }
 
+export type BankTransferMode = 'bank_transfer' | 'upi' | 'cheque';
+
 export interface BankAccount {
   id?: string; // Server UUID once synced
   clientUuid: string;
   name: string;
   bankName?: string;
   accountLast4?: string;
+  upiId?: string;
   isActive: boolean;
   createdByUserId?: string;
   createdAt: string;
@@ -154,6 +157,7 @@ export interface BankTransfer {
   clientUuid: string;
   amountPaise: number; // Strictly integer paise (1 INR = 100 paise)
   currency: 'INR';
+  transferMode?: BankTransferMode; // 'bank_transfer' | 'upi' | 'cheque'
   fromAccountId?: string;
   fromAccountName: string;
   toAccountId?: string;

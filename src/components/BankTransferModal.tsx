@@ -3,18 +3,23 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/context/AppContext';
-import { BankAccount, BankTransfer } from '@/types';
+import { BankAccount, BankTransfer, BankTransferMode } from '@/types';
 import { db } from '@/lib/db';
 import { getTodayIST } from '@/lib/constants';
 import { compressImage } from '@/lib/syncEngine';
 import { broadcastTransferChange } from '@/lib/transferSyncEngine';
-import { formatBankAccountLabel, validateBankTransferInput } from '@/lib/bankTransferUtils';
+import {
+  DEFAULT_SOURCE_ACCOUNT_NAME,
+  formatBankAccountLabel,
+  validateBankTransferInput,
+} from '@/lib/bankTransferUtils';
 import BankAccountsModal from '@/components/BankAccountsModal';
-import { X, ArrowLeftRight, Plus, Camera, Trash2, Check, Loader2 } from 'lucide-react';
+import { X, Landmark, Plus, Camera, Trash2, Check, Loader2 } from 'lucide-react';
 
 interface BankTransferModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onSaved?: () => void;
   accounts: BankAccount[];
   editingTransfer?: BankTransfer | null;
 }
@@ -22,6 +27,7 @@ interface BankTransferModalProps {
 export default function BankTransferModal({
   isOpen,
   onClose,
+  onSaved,
   accounts,
   editingTransfer,
 }: BankTransferModalProps) {
@@ -30,7 +36,7 @@ export default function BankTransferModal({
 
   const [mounted, setMounted] = useState(false);
   const [amountRupees, setAmountRupees] = useState('');
-  const [fromAccountName, setFromAccountName] = useState('');
+  const [transferMode, setTransferMode] = useState<BankTransferMode>('bank_transfer');
   const [toAccountName, setToAccountName] = useState('');
   const [transferDate, setTransferDate] = useState(getTodayIST());
   const [referenceNo, setReferenceNo] = useState('');
@@ -42,7 +48,6 @@ export default function BankTransferModal({
 
   // Quick inline account creation modal
   const [isAccountsModalOpen, setIsAccountsModalOpen] = useState(false);
-  const [pendingAccountTarget, setPendingAccountTarget] = useState<'from' | 'to' | null>(null);
 
   useEffect(() => {
     setMounted(true);
@@ -53,7 +58,7 @@ export default function BankTransferModal({
     setError(null);
     if (editingTransfer) {
       setAmountRupees((editingTransfer.amountPaise / 100).toString());
-      setFromAccountName(editingTransfer.fromAccountName || '');
+      setTransferMode(editingTransfer.transferMode || 'bank_transfer');
       setToAccountName(editingTransfer.toAccountName || '');
       setTransferDate(editingTransfer.transferDate || getTodayIST());
       setReferenceNo(editingTransfer.referenceNo || '');
@@ -61,8 +66,8 @@ export default function BankTransferModal({
       setReceiptPreview(editingTransfer.receiptDataUrl || null);
     } else {
       setAmountRupees('');
-      setFromAccountName(accounts[0]?.name || '');
-      setToAccountName(accounts[1]?.name || '');
+      setTransferMode('bank_transfer');
+      setToAccountName(accounts[0]?.name || '');
       setTransferDate(getTodayIST());
       setReferenceNo('');
       setNotes('');
@@ -71,17 +76,6 @@ export default function BankTransferModal({
   }, [isOpen, editingTransfer]);
 
   // Keep options inclusive of historical names even if a saved account was later deleted
-  const fromOptions = useMemo(() => {
-    const list = accounts.map((a) => ({
-      value: a.name,
-      label: formatBankAccountLabel(a),
-    }));
-    if (fromAccountName && !list.some((o) => o.value.toLowerCase() === fromAccountName.toLowerCase())) {
-      list.unshift({ value: fromAccountName, label: fromAccountName });
-    }
-    return list;
-  }, [accounts, fromAccountName]);
-
   const toOptions = useMemo(() => {
     const list = accounts.map((a) => ({
       value: a.name,
@@ -94,13 +88,6 @@ export default function BankTransferModal({
   }, [accounts, toAccountName]);
 
   if (!isOpen || !mounted) return null;
-
-  const handleSwapAccounts = () => {
-    const prevFrom = fromAccountName;
-    setFromAccountName(toAccountName);
-    setToAccountName(prevFrom);
-    setError(null);
-  };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -119,9 +106,12 @@ export default function BankTransferModal({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const resolvedFromAccountName =
+      editingTransfer?.fromAccountName?.trim() || DEFAULT_SOURCE_ACCOUNT_NAME;
+
     const validation = validateBankTransferInput({
       amountRupees,
-      fromAccountName,
+      fromAccountName: resolvedFromAccountName,
       toAccountName,
       transferDate,
     });
@@ -131,22 +121,30 @@ export default function BankTransferModal({
       return;
     }
 
+    const toAccountObj = accounts.find(
+      (a) => a.name.toLowerCase() === toAccountName.trim().toLowerCase()
+    );
+
+    if (!editingTransfer && !toAccountObj) {
+      setError(
+        isHindi
+          ? 'कृपया पहले "नया खाता" से एक सेव किया हुआ बैंक खाता जोड़ें और चुनें।'
+          : 'Please add and select a saved bank account first.'
+      );
+      return;
+    }
+
     setIsSaving(true);
     setError(null);
 
     try {
-      const fromAccountObj = accounts.find(
-        (a) => a.name.toLowerCase() === fromAccountName.trim().toLowerCase()
-      );
-      const toAccountObj = accounts.find(
-        (a) => a.name.toLowerCase() === toAccountName.trim().toLowerCase()
-      );
 
       if (editingTransfer) {
         await db.bankTransfers.update(editingTransfer.clientUuid, {
           amountPaise: validation.amountPaise,
-          fromAccountId: fromAccountObj?.clientUuid || editingTransfer.fromAccountId,
-          fromAccountName: fromAccountName.trim(),
+          transferMode,
+          fromAccountId: editingTransfer.fromAccountId,
+          fromAccountName: resolvedFromAccountName,
           toAccountId: toAccountObj?.clientUuid || editingTransfer.toAccountId,
           toAccountName: toAccountName.trim(),
           transferDate,
@@ -162,8 +160,8 @@ export default function BankTransferModal({
           clientUuid: crypto.randomUUID(),
           amountPaise: validation.amountPaise,
           currency: 'INR',
-          fromAccountId: fromAccountObj?.clientUuid,
-          fromAccountName: fromAccountName.trim(),
+          transferMode,
+          fromAccountName: resolvedFromAccountName,
           toAccountId: toAccountObj?.clientUuid,
           toAccountName: toAccountName.trim(),
           transferDate,
@@ -191,6 +189,7 @@ export default function BankTransferModal({
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         triggerTransferSync();
       }
+      onSaved?.();
       onClose();
     } catch (err) {
       console.error('Failed to save bank transfer:', err);
@@ -210,7 +209,7 @@ export default function BankTransferModal({
           <div className="bg-gradient-to-r from-slate-900 to-indigo-950 text-white px-5 py-4 flex items-center justify-between">
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center">
-                <ArrowLeftRight className="w-5 h-5 text-indigo-300" />
+                <Landmark className="w-5 h-5 text-indigo-300" />
               </div>
               <div>
                 <h3 className="font-bold text-base leading-tight">
@@ -286,108 +285,83 @@ export default function BankTransferModal({
               </div>
             </div>
 
-            {/* Accounts Block: From -> Swap -> To */}
-            <div className="p-3.5 rounded-2xl bg-indigo-50/50 border border-indigo-100 space-y-2.5">
-              {/* FROM */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    {isHindi ? 'किस खाते से (From) *' : 'From Account *'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPendingAccountTarget('from');
-                      setIsAccountsModalOpen(true);
-                    }}
-                    className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{isHindi ? 'नया खाता' : 'Add'}</span>
-                  </button>
-                </div>
-                {fromOptions.length > 0 ? (
-                  <select
-                    required
-                    value={fromAccountName}
-                    onChange={(e) => setFromAccountName(e.target.value)}
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 focus:border-indigo-500 rounded-xl text-sm font-bold text-slate-900 outline-none"
-                  >
-                    <option value="">{isHindi ? '— खाता चुनें —' : '— Select Account —'}</option>
-                    {fromOptions.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    value={fromAccountName}
-                    onChange={(e) => setFromAccountName(e.target.value)}
-                    placeholder={isHindi ? 'उदा: HDFC Current' : 'e.g. HDFC Current'}
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none"
-                  />
-                )}
+            {/* Transfer Mode Selector: Bank / UPI / Cheque */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1.5">
+                {isHindi ? 'माध्यम (Transfer Mode)' : 'Transfer Mode'}
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'bank_transfer' as const, labelEn: 'Bank', labelHi: 'बैंक (NEFT)' },
+                  { id: 'upi' as const, labelEn: 'UPI', labelHi: 'UPI' },
+                  { id: 'cheque' as const, labelEn: 'Cheque', labelHi: 'चेक' },
+                ]).map((m) => {
+                  const isSelected = transferMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setTransferMode(m.id)}
+                      className={`py-2.5 px-2 rounded-xl border-2 text-xs font-bold transition-all active:scale-95 ${
+                        isSelected
+                          ? m.id === 'upi'
+                            ? 'bg-emerald-50 border-emerald-600 text-emerald-900 shadow-xs'
+                            : m.id === 'cheque'
+                            ? 'bg-amber-50 border-amber-500 text-amber-900 shadow-xs'
+                            : 'bg-indigo-50 border-indigo-600 text-indigo-900 shadow-xs'
+                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                      }`}
+                    >
+                      {isHindi ? m.labelHi : m.labelEn}
+                    </button>
+                  );
+                })}
               </div>
+            </div>
 
-              {/* Swap button */}
-              <div className="flex items-center justify-center -my-1">
+            {/* Recipient Account (From is automatically Soul Dive Main Account behind the scenes) */}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  {isHindi ? 'किस खाते में (To Account) *' : 'To Account *'}
+                </label>
                 <button
                   type="button"
-                  onClick={handleSwapAccounts}
-                  className="px-3 py-1 rounded-full bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 text-[11px] font-bold flex items-center gap-1 shadow-xs active:scale-95 transition-all"
-                  title="Swap accounts"
+                  onClick={() => setIsAccountsModalOpen(true)}
+                  className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5"
                 >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
-                  <span>{isHindi ? 'अदला-बदली' : 'Swap'}</span>
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isHindi ? 'नया खाता' : 'Add Account'}</span>
                 </button>
               </div>
-
-              {/* TO */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
-                    {isHindi ? 'किस खाते में (To) *' : 'To Account *'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPendingAccountTarget('to');
-                      setIsAccountsModalOpen(true);
-                    }}
-                    className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>{isHindi ? 'नया खाता' : 'Add'}</span>
-                  </button>
-                </div>
-                {toOptions.length > 0 ? (
-                  <select
-                    required
-                    value={toAccountName}
-                    onChange={(e) => setToAccountName(e.target.value)}
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 focus:border-indigo-500 rounded-xl text-sm font-bold text-slate-900 outline-none"
-                  >
-                    <option value="">{isHindi ? '— खाता चुनें —' : '— Select Account —'}</option>
-                    {toOptions.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    required
-                    value={toAccountName}
-                    onChange={(e) => setToAccountName(e.target.value)}
-                    placeholder={isHindi ? 'उदा: SBI Savings' : 'e.g. SBI Savings'}
-                    className="w-full px-3 py-2.5 bg-white border border-slate-300 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none"
-                  />
-                )}
-              </div>
+              {toOptions.length > 0 ? (
+                <select
+                  required
+                  value={toAccountName}
+                  onChange={(e) => setToAccountName(e.target.value)}
+                  className="w-full h-[44px] px-3.5 py-2.5 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white rounded-2xl text-sm font-bold text-slate-900 outline-none"
+                >
+                  <option value="">{isHindi ? '— खाता चुनें —' : '— Select Account —'}</option>
+                  {toOptions.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsAccountsModalOpen(true)}
+                  className="w-full h-[44px] px-3.5 rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>
+                    {isHindi
+                      ? 'कोई खाता नहीं जुड़ा — पहले बैंक खाता जोड़ें'
+                      : 'No saved accounts — Tap to add bank account'}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Date & UTR (stacked on mobile so iOS date picker never overlaps Ref No.) */}
@@ -407,7 +381,11 @@ export default function BankTransferModal({
 
               <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {isHindi ? 'UTR / रेफरेंस नं.' : 'UTR / Ref No.'}
+                  {transferMode === 'upi'
+                    ? isHindi ? 'UPI रेफरेंस / UTR नं.' : 'UPI Ref / UTR No.'
+                    : transferMode === 'cheque'
+                    ? isHindi ? 'चेक नं. (Cheque No.)' : 'Cheque No.'
+                    : isHindi ? 'UTR / रेफरेंस नं.' : 'UTR / Ref No.'}
                 </label>
                 <input
                   type="text"
@@ -487,8 +465,8 @@ export default function BankTransferModal({
 
             <button
               type="submit"
-              disabled={isSaving || isCompressing}
-              className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 active:scale-98 transition-all disabled:opacity-60"
+              disabled={isSaving || isCompressing || (!editingTransfer && toOptions.length === 0)}
+              className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 active:scale-98 transition-all disabled:opacity-50"
             >
               <Check className="w-5 h-5 stroke-[2.5px]" />
               <span>
@@ -504,19 +482,11 @@ export default function BankTransferModal({
       {/* Inline Manage / Add Bank Account Modal */}
       <BankAccountsModal
         isOpen={isAccountsModalOpen}
-        onClose={() => {
-          setIsAccountsModalOpen(false);
-          setPendingAccountTarget(null);
-        }}
+        onClose={() => setIsAccountsModalOpen(false)}
         accounts={accounts}
         onSaved={(newAcc) => {
-          if (pendingAccountTarget === 'from') {
-            setFromAccountName(newAcc.name);
-          } else if (pendingAccountTarget === 'to') {
-            setToAccountName(newAcc.name);
-          }
+          setToAccountName(newAcc.name);
           setIsAccountsModalOpen(false);
-          setPendingAccountTarget(null);
         }}
       />
     </>,
