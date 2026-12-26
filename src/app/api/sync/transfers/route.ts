@@ -72,7 +72,8 @@ export async function POST(req: NextRequest) {
         ? body.transferMode
         : 'bank_transfer';
 
-    const transferPayload = {
+    const hasReceipt = Boolean(body.hasReceipt);
+    const transferPayload: Record<string, any> = {
       client_uuid: clientUuid,
       amount_paise: amountPaise,
       currency: body.currency || 'INR',
@@ -89,10 +90,15 @@ export async function POST(req: NextRequest) {
       recorded_by_user_id: body.recordedByUserId || null,
       recorded_by_name: body.recordedByName || null,
       device_created_at: body.deviceCreatedAt || new Date().toISOString(),
-      has_receipt: Boolean(body.hasReceipt),
-      receipt_data_url: body.receiptDataUrl || null,
+      has_receipt: hasReceipt,
       updated_at: new Date().toISOString(),
     };
+
+    if (!hasReceipt) {
+      transferPayload.receipt_data_url = null;
+    } else if (body.receiptDataUrl !== undefined) {
+      transferPayload.receipt_data_url = body.receiptDataUrl;
+    }
 
     if (supabase) {
       try {
@@ -103,6 +109,11 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
 
         if (existing) {
+          const receiptMatches =
+            Boolean(existing.has_receipt) === hasReceipt &&
+            (body.receiptDataUrl === undefined ||
+              (existing.receipt_data_url || '') === (body.receiptDataUrl || ''));
+
           const isIdentical =
             Number(existing.amount_paise) === amountPaise &&
             (existing.transfer_mode || 'bank_transfer') === transferMode &&
@@ -113,8 +124,7 @@ export async function POST(req: NextRequest) {
             (existing.reference_no || '') === (body.referenceNo || '') &&
             (existing.notes || '') === (body.notes || '') &&
             (existing.status || 'active') === (body.status || 'active') &&
-            Boolean(existing.has_receipt) === Boolean(body.hasReceipt) &&
-            (existing.receipt_data_url || '') === (body.receiptDataUrl || '');
+            receiptMatches;
 
           if (isIdentical) {
             return NextResponse.json({
@@ -207,14 +217,72 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function GET() {
+const TRANSFER_LIST_COLUMNS =
+  'id, client_uuid, amount_paise, currency, transfer_mode, from_account_id, from_account_name, to_account_id, to_account_name, transfer_date, transfer_time, reference_no, notes, status, recorded_by_user_id, recorded_by_name, device_created_at, has_receipt, created_at, updated_at';
+
+export async function GET(req?: NextRequest) {
+  const searchParams = req?.url ? new URL(req.url).searchParams : new URLSearchParams();
+  const receiptFor = searchParams.get('receiptFor');
+  const sinceParam = searchParams.get('since');
+  const validSince =
+    sinceParam && !Number.isNaN(Date.parse(sinceParam)) ? new Date(sinceParam).toISOString() : null;
+
   const supabase = getSupabaseServerClient();
 
   if (supabase) {
     try {
+      if (receiptFor) {
+        const { data: row, error } = await supabase
+          .from('bank_transfers')
+          .select('client_uuid, receipt_data_url')
+          .eq('client_uuid', receiptFor)
+          .maybeSingle();
+        if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+        return NextResponse.json(
+          { clientUuid: receiptFor, receiptDataUrl: row?.receipt_data_url || null },
+          { headers: { 'Cache-Control': 'private, max-age=86400' } }
+        );
+      }
+
+      const serverTime = new Date().toISOString();
+
+      if (validSince) {
+        const [changedRes, uuidsRes] = await Promise.all([
+          supabase
+            .from('bank_transfers')
+            .select(TRANSFER_LIST_COLUMNS)
+            .neq('status', 'voided')
+            .gt('updated_at', validSince)
+            .order('updated_at', { ascending: false })
+            .limit(5000),
+          supabase
+            .from('bank_transfers')
+            .select('client_uuid')
+            .neq('status', 'voided')
+            .limit(5000),
+        ]);
+
+        if (changedRes.error || uuidsRes.error) {
+          const err = changedRes.error || uuidsRes.error;
+          return NextResponse.json(
+            { error: err?.message || 'Delta fetch error', totalCount: 0, records: [] },
+            { status: 500 }
+          );
+        }
+
+        return NextResponse.json({
+          delta: true,
+          serverTime,
+          totalCount: changedRes.data?.length || 0,
+          records: changedRes.data || [],
+          activeUuids: (uuidsRes.data || []).map((r) => r.client_uuid).filter(Boolean),
+          source: 'supabase',
+        });
+      }
+
       const { data: records, error } = await supabase
         .from('bank_transfers')
-        .select('*')
+        .select(TRANSFER_LIST_COLUMNS)
         .neq('status', 'voided')
         .order('transfer_date', { ascending: false })
         .order('created_at', { ascending: false })
@@ -229,8 +297,11 @@ export async function GET() {
       }
 
       return NextResponse.json({
+        delta: false,
+        serverTime,
         totalCount: records?.length || 0,
         records: records || [],
+        activeUuids: (records || []).map((r) => r.client_uuid).filter(Boolean),
         source: 'supabase',
       });
     } catch (err: any) {
@@ -242,13 +313,22 @@ export async function GET() {
     }
   }
 
+  if (receiptFor) {
+    const match = localFallbackTransfers.get(receiptFor);
+    return NextResponse.json({ clientUuid: receiptFor, receiptDataUrl: match?.receiptDataUrl || null });
+  }
+
   const records = Array.from(localFallbackTransfers.values())
     .filter((t) => t.status !== 'voided')
-    .sort((a, b) => new Date(b.serverCreatedAt).getTime() - new Date(a.serverCreatedAt).getTime());
+    .sort((a, b) => new Date(b.serverCreatedAt).getTime() - new Date(a.serverCreatedAt).getTime())
+    .map(({ receiptDataUrl: _omit, ...rest }) => rest);
 
   return NextResponse.json({
+    delta: false,
+    serverTime: new Date().toISOString(),
     totalCount: records.length,
     records,
+    activeUuids: records.map((r) => r.clientUuid),
     source: 'local_memory',
   });
 }

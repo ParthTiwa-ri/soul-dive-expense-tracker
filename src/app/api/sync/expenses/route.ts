@@ -67,7 +67,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'amountPaise must be greater than zero' }, { status: 400 });
     }
 
-    const expensePayload = {
+    const hasReceipt = Boolean(body.hasReceipt);
+    const expensePayload: Record<string, any> = {
       client_uuid: clientUuid,
       amount_paise: body.amountPaise,
       currency: body.currency || 'INR',
@@ -94,10 +95,16 @@ export async function POST(req: NextRequest) {
       verified_by_name: body.verifiedByName,
       verified_at: body.verifiedAt,
       device_created_at: body.deviceCreatedAt,
-      has_receipt: Boolean(body.hasReceipt),
-      receipt_data_url: body.receiptDataUrl,
+      has_receipt: hasReceipt,
       updated_at: new Date().toISOString(),
     };
+
+    // Never accidentally wipe an existing cloud receipt photo if a device edits metadata without the cached photo
+    if (!hasReceipt) {
+      expensePayload.receipt_data_url = null;
+    } else if (body.receiptDataUrl !== undefined) {
+      expensePayload.receipt_data_url = body.receiptDataUrl;
+    }
 
     // 2. If Supabase is configured, write or update record in Supabase
     if (supabase) {
@@ -110,6 +117,11 @@ export async function POST(req: NextRequest) {
 
         if (existing) {
           // Check if literally anything changed (amount, description, category, payment method, date, vendor, notes, receipt, verification, payer)
+          const receiptMatches =
+            Boolean(existing.has_receipt) === hasReceipt &&
+            (body.receiptDataUrl === undefined ||
+              (existing.receipt_data_url || '') === (body.receiptDataUrl || ''));
+
           const isIdentical =
             Number(existing.amount_paise) === Number(body.amountPaise) &&
             (existing.description || '') === (body.description || '') &&
@@ -123,8 +135,7 @@ export async function POST(req: NextRequest) {
             (existing.paid_by_user_id || '') === (body.paidByUserId || '') &&
             (existing.submitted_by_user_id || '') === (body.submittedByUserId || '') &&
             (existing.notes || '') === (body.notes || '') &&
-            Boolean(existing.has_receipt) === Boolean(body.hasReceipt) &&
-            (existing.receipt_data_url || '') === (body.receiptDataUrl || '');
+            receiptMatches;
 
           if (isIdentical) {
             return NextResponse.json({
@@ -247,8 +258,12 @@ export async function POST(req: NextRequest) {
         verifiedByUserId: body.verifiedByUserId || existing.verifiedByUserId,
         verifiedByName: body.verifiedByName || existing.verifiedByName,
         verifiedAt: body.verifiedAt || existing.verifiedAt,
-        hasReceipt: Boolean(body.hasReceipt),
-        receiptDataUrl: body.receiptDataUrl,
+        hasReceipt: hasReceipt,
+        receiptDataUrl: !hasReceipt
+          ? undefined
+          : body.receiptDataUrl !== undefined
+          ? body.receiptDataUrl
+          : existing.receiptDataUrl,
       };
       localFallbackLedger.set(clientUuid, updatedRecord);
 
@@ -311,13 +326,83 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function GET() {
+const EXPENSE_LIST_COLUMNS =
+  'id, client_uuid, amount_paise, currency, description, category_id, category_name, category_name_hi, vendor_id, vendor_name, phase_id, phase_name, payment_method, payment_date, payment_time, paid_by_user_id, paid_by_name, submitted_by_user_id, submitted_by_name, notes, record_type, status, verification_status, verified_by_user_id, verified_by_name, verified_at, device_created_at, has_receipt, created_at, updated_at';
+
+export async function GET(req?: NextRequest) {
+  const searchParams = req?.url ? new URL(req.url).searchParams : new URLSearchParams();
+  const receiptFor = searchParams.get('receiptFor');
+  const sinceParam = searchParams.get('since');
+  const validSince =
+    sinceParam && !Number.isNaN(Date.parse(sinceParam)) ? new Date(sinceParam).toISOString() : null;
+
   const supabase = getSupabaseServerClient();
   if (supabase) {
     try {
+      // 1. On-demand single receipt photo fetch (downloaded once per device and cached in IndexedDB)
+      if (receiptFor) {
+        const { data: row, error } = await supabase
+          .from('expenses')
+          .select('client_uuid, receipt_data_url')
+          .eq('client_uuid', receiptFor)
+          .maybeSingle();
+
+        if (error) {
+          return NextResponse.json({ error: error.message }, { status: 500 });
+        }
+
+        return NextResponse.json(
+          {
+            clientUuid: receiptFor,
+            receiptDataUrl: row?.receipt_data_url || null,
+          },
+          { headers: { 'Cache-Control': 'private, max-age=86400' } }
+        );
+      }
+
+      const serverTime = new Date().toISOString();
+
+      // 2. Delta sync mode: return ONLY rows changed since `since` (excluding heavy receipt_data_url)
+      //    plus lightweight `activeUuids` so remote deletions stay 100% in sync.
+      if (validSince) {
+        const [changedRes, uuidsRes] = await Promise.all([
+          supabase
+            .from('expenses')
+            .select(EXPENSE_LIST_COLUMNS)
+            .neq('status', 'voided')
+            .gt('updated_at', validSince)
+            .order('updated_at', { ascending: false })
+            .limit(5000),
+          supabase
+            .from('expenses')
+            .select('client_uuid')
+            .neq('status', 'voided')
+            .limit(5000),
+        ]);
+
+        if (changedRes.error || uuidsRes.error) {
+          const err = changedRes.error || uuidsRes.error;
+          console.error('Supabase delta fetch error in GET /api/sync/expenses:', err);
+          return NextResponse.json(
+            { error: err?.message || 'Delta fetch error', totalCount: 0, records: [] },
+            { status: 500 }
+          );
+        }
+
+        return NextResponse.json({
+          delta: true,
+          serverTime,
+          totalCount: changedRes.data?.length || 0,
+          records: changedRes.data || [],
+          activeUuids: (uuidsRes.data || []).map((r) => r.client_uuid).filter(Boolean),
+          source: 'supabase',
+        });
+      }
+
+      // 3. Full lightweight pull (NO base64 receipt_data_url blobs)
       const { data: records, error } = await supabase
         .from('expenses')
-        .select('*')
+        .select(EXPENSE_LIST_COLUMNS)
         .neq('status', 'voided')
         .order('created_at', { ascending: false })
         .limit(5000);
@@ -331,8 +416,11 @@ export async function GET() {
       }
 
       return NextResponse.json({
+        delta: false,
+        serverTime,
         totalCount: records?.length || 0,
         records: records || [],
+        activeUuids: (records || []).map((r) => r.client_uuid).filter(Boolean),
         source: 'supabase',
       });
     } catch (err: any) {
@@ -345,13 +433,25 @@ export async function GET() {
   }
 
   // Fallback to local memory ledger (strictly exclude voided/deleted)
+  if (receiptFor) {
+    const match = localFallbackLedger.get(receiptFor);
+    return NextResponse.json({
+      clientUuid: receiptFor,
+      receiptDataUrl: match?.receiptDataUrl || null,
+    });
+  }
+
   const records = Array.from(localFallbackLedger.values())
     .filter((e) => e.status !== 'voided')
-    .sort((a, b) => new Date(b.serverCreatedAt).getTime() - new Date(a.serverCreatedAt).getTime());
+    .sort((a, b) => new Date(b.serverCreatedAt).getTime() - new Date(a.serverCreatedAt).getTime())
+    .map(({ receiptDataUrl: _omit, ...rest }) => rest);
 
   return NextResponse.json({
+    delta: false,
+    serverTime: new Date().toISOString(),
     totalCount: records.length,
     records,
+    activeUuids: records.map((r) => r.clientUuid),
     source: 'local_memory',
   });
 }

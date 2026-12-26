@@ -43,6 +43,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [transferPendingCount, setTransferPendingCount] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimeoutRef = React.useRef<any>(null);
+  const isSyncingRef = React.useRef(false);
+  const isSyncingTransfersRef = React.useRef(false);
+  const syncDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transferSyncDebounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFocusSyncRef = React.useRef<number>(0);
+  const lastTransferFocusSyncRef = React.useRef<number>(0);
+  const canSeeTransfers = canAccessBankTransfers(currentUser.role);
+  const canSeeTransfersRef = React.useRef<boolean>(canSeeTransfers);
+
+  useEffect(() => {
+    canSeeTransfersRef.current = canSeeTransfers;
+  }, [canSeeTransfers]);
 
   const showToast = (msg: string) => {
     if (toastTimeoutRef.current) clearTimeout(toastTimeoutRef.current);
@@ -112,6 +124,118 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // Poll / Update sync stats from Dexie
+  const refreshSyncStats = React.useCallback(async () => {
+    try {
+      const pending = await db.expenses.where('syncStatus').equals('pending').count();
+      const syncing = await db.expenses.where('syncStatus').equals('syncing').count();
+      const failed = await db.expenses.where('syncStatus').equals('failed').count();
+      const currentOnline = typeof window !== 'undefined' ? navigator.onLine : true;
+
+      setSyncStats((prev) => {
+        if (
+          prev.pendingCount === pending &&
+          prev.syncingCount === syncing &&
+          prev.failedCount === failed &&
+          prev.isOnline === currentOnline
+        ) {
+          return prev; // No state mutation, zero unnecessary re-renders
+        }
+        setSyncVersion((v) => v + 1);
+        return {
+          ...prev,
+          pendingCount: pending,
+          syncingCount: syncing,
+          failedCount: failed,
+          isOnline: currentOnline,
+        };
+      });
+    } catch (e) {
+      // IndexedDB might not be ready yet
+    }
+  }, []);
+
+  // Manual or automated sync trigger (module-level lock prevents overlapping storms & stale closures)
+  const triggerSync = React.useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isSyncingRef.current) {
+      // Queue a single coalesced follow-up pass inside syncEngine
+      await syncPendingExpenses();
+      return;
+    }
+    isSyncingRef.current = true;
+    setIsSyncing(true);
+    try {
+      const result = await syncPendingExpenses();
+      if (result.syncedCount > 0 || result.pulledCount > 0) {
+        setSyncVersion((v) => v + 1);
+      }
+      setSyncStats((prev) => ({ ...prev, lastSyncAt: new Date().toISOString() }));
+    } catch (e) {
+      console.warn('Sync failed:', e);
+    } finally {
+      isSyncingRef.current = false;
+      setIsSyncing(false);
+      await refreshSyncStats();
+    }
+  }, [refreshSyncStats]);
+
+  // 600ms debounce for incoming Realtime/BroadcastChannel events to collapse bursts into 1 delta pull
+  const triggerSyncDebounced = React.useCallback(() => {
+    if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
+    syncDebounceRef.current = setTimeout(() => {
+      syncDebounceRef.current = null;
+      triggerSync();
+    }, 600);
+  }, [triggerSync]);
+
+  // Isolated Bank Transfers stats & triggers
+  const refreshTransferStats = React.useCallback(async () => {
+    try {
+      const [pendingTransfers, pendingAccounts] = await Promise.all([
+        db.bankTransfers.filter((t) => t.syncStatus === 'pending' || t.syncStatus === 'syncing' || t.syncStatus === 'failed').count(),
+        db.bankAccounts.filter((a) => a.syncStatus === 'pending' || a.syncStatus === 'syncing' || a.syncStatus === 'failed').count(),
+      ]);
+      const total = pendingTransfers + pendingAccounts;
+      setTransferPendingCount((prev) => {
+        if (prev !== total) {
+          setTransferSyncVersion((v) => v + 1);
+        }
+        return total;
+      });
+    } catch {}
+  }, []);
+
+  const triggerTransferSync = React.useCallback(async () => {
+    if (!canSeeTransfersRef.current || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    if (isSyncingTransfersRef.current) {
+      await syncBankTransfers();
+      return;
+    }
+    isSyncingTransfersRef.current = true;
+    setIsSyncingTransfers(true);
+    try {
+      const result = await syncBankTransfers();
+      if (result.syncedCount > 0 || result.pulledCount > 0) {
+        setTransferSyncVersion((v) => v + 1);
+      }
+    } catch (e) {
+      console.warn('Transfer sync failed:', e);
+    } finally {
+      isSyncingTransfersRef.current = false;
+      setIsSyncingTransfers(false);
+      await refreshTransferStats();
+    }
+  }, [refreshTransferStats]);
+
+  const triggerTransferSyncDebounced = React.useCallback(() => {
+    if (transferSyncDebounceRef.current) clearTimeout(transferSyncDebounceRef.current);
+    transferSyncDebounceRef.current = setTimeout(() => {
+      transferSyncDebounceRef.current = null;
+      triggerTransferSync();
+    }, 600);
+  }, [triggerTransferSync]);
+
   // 1. Initialize local DB and listen to online/offline state
   useEffect(() => {
     initializeLocalDatabase();
@@ -140,62 +264,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return () => {
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
+        if (syncDebounceRef.current) clearTimeout(syncDebounceRef.current);
+        if (transferSyncDebounceRef.current) clearTimeout(transferSyncDebounceRef.current);
       };
     }
-  }, []);
+  }, [triggerSync]);
 
-  // 2. Poll / Update sync stats from Dexie
-  const refreshSyncStats = async () => {
-    try {
-      const pending = await db.expenses.where('syncStatus').equals('pending').count();
-      const syncing = await db.expenses.where('syncStatus').equals('syncing').count();
-      const failed = await db.expenses.where('syncStatus').equals('failed').count();
-      const currentOnline = typeof window !== 'undefined' ? navigator.onLine : true;
-
-      setSyncStats((prev) => {
-        if (
-          prev.pendingCount === pending &&
-          prev.syncingCount === syncing &&
-          prev.failedCount === failed &&
-          prev.isOnline === currentOnline
-        ) {
-          return prev; // No state mutation, zero unnecessary re-renders
-        }
-        setSyncVersion((v) => v + 1);
-        return {
-          ...prev,
-          pendingCount: pending,
-          syncingCount: syncing,
-          failedCount: failed,
-          isOnline: currentOnline,
-        };
-      });
-    } catch (e) {
-      // IndexedDB might not be ready yet
-    }
-  };
-
+  // 2. Startup sync, Dexie status polling, and slow visible-only fallback polling (3 min)
   useEffect(() => {
     refreshSyncStats();
     const interval = setInterval(refreshSyncStats, 3000);
 
     // Initial background sync on startup if online
     if (typeof navigator !== 'undefined' && navigator.onLine) {
+      lastFocusSyncRef.current = Date.now();
       triggerSync();
     }
 
-    // Adaptive background fallback sync every 15 seconds (WebSockets already deliver sub-50ms instant updates)
+    // Slow fallback poll every 3 minutes ONLY when tab/app is visible (Realtime handles live updates)
     const periodicSync = setInterval(() => {
-      if (typeof navigator !== 'undefined' && navigator.onLine) {
+      if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible'
+      ) {
         triggerSync();
       }
-    }, 15000);
+    }, 180000);
 
     return () => {
       clearInterval(interval);
       clearInterval(periodicSync);
     };
-  }, []);
+  }, [refreshSyncStats, triggerSync]);
 
   // 3. Same-device cross-tab instant broadcast (< 10ms via HTML5 BroadcastChannel)
   useEffect(() => {
@@ -207,14 +309,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           await db.expenses.delete(event.data.clientUuid);
           await refreshSyncStats();
         } else {
-          await triggerSync();
+          triggerSyncDebounced();
         }
       } catch (err) {
         console.warn('Local cross-tab sync error:', err);
       }
     };
     return () => localTab.close();
-  }, []);
+  }, [refreshSyncStats, triggerSyncDebounced]);
 
   // 4. Supabase Realtime Broadcast & CDC for instant, 0-refresh multi-device synchronization
   useEffect(() => {
@@ -223,13 +325,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const channel = supabase.channel('expenses_live_shared');
 
-      // Instant client-to-client broadcast (< 50ms)
-      channel.on('broadcast', { event: 'expense_updated' }, async () => {
-        try {
-          await triggerSync();
-        } catch (err) {
-          console.warn('Realtime broadcast sync error:', err);
-        }
+      // Instant client-to-client broadcast (debounced 600ms to collapse bursts)
+      channel.on('broadcast', { event: 'expense_updated' }, () => {
+        triggerSyncDebounced();
       });
 
       // Instant client-to-client deletion broadcast (< 50ms)
@@ -240,7 +338,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             await db.expenses.delete(deletedUuid);
             await refreshSyncStats();
           } else {
-            await triggerSync();
+            triggerSyncDebounced();
           }
         } catch (err) {
           console.warn('Realtime delete event error:', err);
@@ -258,7 +356,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             await refreshSyncStats();
           } catch (err) {
             console.warn('Realtime local update error:', err);
-            triggerSync();
+            triggerSyncDebounced();
           }
         }
       );
@@ -276,99 +374,68 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch (e) {
       console.warn('Realtime subscription setup failed:', e);
     }
-  }, []);
+  }, [refreshSyncStats, triggerSync, triggerSyncDebounced]);
 
-  // 4. Instant pull when user switches tabs or wakes up phone screen
+  // 5. Pull when user returns to tab/app (30-second cooldown prevents spam when switching apps)
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const handleFocus = () => {
-      if (navigator.onLine) {
-        triggerSync();
-      }
+    const maybeSyncOnReturn = () => {
+      if (!navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 30000) return;
+      lastFocusSyncRef.current = now;
+      triggerSync();
     };
 
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine) {
-        triggerSync();
+      if (document.visibilityState === 'visible') {
+        maybeSyncOnReturn();
       }
     };
 
-    window.addEventListener('focus', handleFocus);
+    window.addEventListener('focus', maybeSyncOnReturn);
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
-      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('focus', maybeSyncOnReturn);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, []);
-
-  // 5. Manual or automated sync trigger
-  const triggerSync = async () => {
-    if (isSyncing || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-    setIsSyncing(true);
-    try {
-      await syncPendingExpenses();
-      setSyncStats((prev) => ({ ...prev, lastSyncAt: new Date().toISOString() }));
-    } catch (e) {
-      console.warn('Sync failed:', e);
-    } finally {
-      setIsSyncing(false);
-      await refreshSyncStats();
-    }
-  };
+  }, [triggerSync]);
 
   // 6. Isolated Bank Transfers sync (active ONLY for owner / super_admin profiles)
-  const canSeeTransfers = canAccessBankTransfers(currentUser.role);
-
-  const refreshTransferStats = async () => {
-    try {
-      const [pendingTransfers, pendingAccounts] = await Promise.all([
-        db.bankTransfers.filter((t) => t.syncStatus === 'pending' || t.syncStatus === 'syncing' || t.syncStatus === 'failed').count(),
-        db.bankAccounts.filter((a) => a.syncStatus === 'pending' || a.syncStatus === 'syncing' || a.syncStatus === 'failed').count(),
-      ]);
-      const total = pendingTransfers + pendingAccounts;
-      setTransferPendingCount((prev) => {
-        if (prev !== total) {
-          setTransferSyncVersion((v) => v + 1);
-        }
-        return total;
-      });
-    } catch {}
-  };
-
-  const triggerTransferSync = async () => {
-    if (!canSeeTransfers || isSyncingTransfers || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
-    setIsSyncingTransfers(true);
-    try {
-      const result = await syncBankTransfers();
-      if (result.syncedCount > 0 || result.pulledCount > 0) {
-        setTransferSyncVersion((v) => v + 1);
-      }
-    } catch (e) {
-      console.warn('Transfer sync failed:', e);
-    } finally {
-      setIsSyncingTransfers(false);
-      await refreshTransferStats();
-    }
-  };
-
   useEffect(() => {
     if (!canSeeTransfers || typeof window === 'undefined') return;
 
     refreshTransferStats();
     if (navigator.onLine) {
+      lastTransferFocusSyncRef.current = Date.now();
       triggerTransferSync();
     }
 
+    // Slow fallback poll every 3 minutes ONLY when visible
     const periodicTransferSync = setInterval(() => {
-      if (navigator.onLine) triggerTransferSync();
-    }, 20000);
+      if (navigator.onLine && document.visibilityState === 'visible') {
+        triggerTransferSync();
+      }
+    }, 180000);
 
-    const handleFocus = () => {
-      if (navigator.onLine) triggerTransferSync();
+    const maybeTransferSyncOnReturn = () => {
+      if (!navigator.onLine) return;
+      const now = Date.now();
+      if (now - lastTransferFocusSyncRef.current < 30000) return;
+      lastTransferFocusSyncRef.current = now;
+      triggerTransferSync();
     };
-    window.addEventListener('focus', handleFocus);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        maybeTransferSyncOnReturn();
+      }
+    };
+
+    window.addEventListener('focus', maybeTransferSyncOnReturn);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     const handleOnline = () => {
       triggerTransferSync();
@@ -386,7 +453,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setTransferSyncVersion((v) => v + 1);
             await refreshTransferStats();
           } else {
-            await triggerTransferSync();
+            triggerTransferSyncDebounced();
           }
         } catch {}
       };
@@ -397,8 +464,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (supabase) {
       try {
         transferChannel = supabase.channel('bank_transfers_live_shared');
-        transferChannel.on('broadcast', { event: 'transfer_updated' }, async () => {
-          await triggerTransferSync();
+        transferChannel.on('broadcast', { event: 'transfer_updated' }, () => {
+          triggerTransferSyncDebounced();
         });
         transferChannel.on('broadcast', { event: 'transfer_deleted' }, async (payload) => {
           const deletedUuid = payload.payload?.clientUuid;
@@ -407,7 +474,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             setTransferSyncVersion((v) => v + 1);
             await refreshTransferStats();
           } else {
-            await triggerTransferSync();
+            triggerTransferSyncDebounced();
           }
         });
         transferChannel.on(
@@ -442,14 +509,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       clearInterval(periodicTransferSync);
-      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('focus', maybeTransferSyncOnReturn);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       localTransferTab?.close();
       if (transferChannel && supabase) {
         supabase.removeChannel(transferChannel);
       }
     };
-  }, [canSeeTransfers]);
+  }, [canSeeTransfers, refreshTransferStats, triggerTransferSync, triggerTransferSyncDebounced]);
 
   return (
     <AppContext.Provider
