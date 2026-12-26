@@ -390,9 +390,9 @@ export default function BankTransferModal({
               </div>
             </div>
 
-            {/* Date & UTR */}
-            <div className="grid grid-cols-2 gap-3">
-              <div>
+            {/* Date & UTR (stacked on mobile so iOS date picker never overlaps Ref No.) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {isHindi ? 'तारीख *' : 'Transfer Date *'}
                 </label>
@@ -401,11 +401,11 @@ export default function BankTransferModal({
                   required
                   value={transferDate}
                   onChange={(e) => setTransferDate(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none"
+                  className="block w-full min-w-0 max-w-full h-[42px] appearance-none px-3 py-2 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none"
                 />
               </div>
 
-              <div>
+              <div className="min-w-0">
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {isHindi ? 'UTR / रेफरेंस नं.' : 'UTR / Ref No.'}
                 </label>
@@ -414,7 +414,7 @@ export default function BankTransferModal({
                   value={referenceNo}
                   onChange={(e) => setReferenceNo(e.target.value)}
                   placeholder={isHindi ? 'वैकल्पिक' : 'Optional'}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold text-slate-900 outline-none"
+                  className="block w-full min-w-0 max-w-full h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold text-slate-900 outline-none"
                 />
               </div>
             </div>

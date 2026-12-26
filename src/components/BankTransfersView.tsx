@@ -544,18 +544,18 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
         </div>
 
         {dateFilter === 'custom' && (
-          <div className="grid grid-cols-2 gap-2 pt-1">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
             <input
               type="date"
               value={customStart}
               onChange={(e) => setCustomStart(e.target.value)}
-              className="px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+              className="block w-full min-w-0 max-w-full h-[38px] appearance-none px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
             />
             <input
               type="date"
               value={customEnd}
               onChange={(e) => setCustomEnd(e.target.value)}
-              className="px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
+              className="block w-full min-w-0 max-w-full h-[38px] appearance-none px-2.5 py-1.5 bg-indigo-50/60 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 outline-none"
             />
           </div>
         )}
