@@ -5,14 +5,22 @@ import { createPortal } from 'react-dom';
 import { useApp } from '@/context/AppContext';
 import { DEFAULT_PROFILES, MANU_PROFILE_PIN } from '@/lib/constants';
 import { UserProfile } from '@/types';
-import { X, Check, Globe, Shield, LogOut, Lock, ArrowLeft, Delete, RefreshCw } from 'lucide-react';
+import { X, Check, Globe, Shield, LogOut, Lock, ArrowLeft, Delete, RefreshCw, Landmark, ChevronRight } from 'lucide-react';
+import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
 
 interface ProfileSettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  isTransfersOpen?: boolean;
+  onToggleTransfers?: () => void;
 }
 
-export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSettingsModalProps) {
+export default function ProfileSettingsModal({
+  isOpen,
+  onClose,
+  isTransfersOpen = false,
+  onToggleTransfers,
+}: ProfileSettingsModalProps) {
   const {
     currentUser,
     setCurrentUser,
@@ -21,7 +29,10 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
     isSuperAdmin,
     exitSuperAdmin,
     triggerSync,
+    transferPendingCount,
   } = useApp();
+
+  const canSeeTransfers = canAccessBankTransfers(currentUser.role);
 
   const [mounted, setMounted] = useState(false);
   const [isVerifyingManu, setIsVerifyingManu] = useState(false);
@@ -134,8 +145,8 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
                   ? 'सुरक्षा कोड (PIN)'
                   : 'Security PIN'
                 : isHindi
-                ? 'सेटिंग्स (Settings)'
-                : 'Settings'}
+                  ? 'सेटिंग्स (Settings)'
+                  : 'Settings'}
             </h2>
           </div>
           <button
@@ -169,13 +180,12 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
                 return (
                   <div
                     key={idx}
-                    className={`w-3.5 h-3.5 rounded-full transition-all duration-150 ${
-                      isPinError
-                        ? 'bg-rose-500 scale-110 shadow-lg shadow-rose-500/50'
-                        : isFilled
+                    className={`w-3.5 h-3.5 rounded-full transition-all duration-150 ${isPinError
+                      ? 'bg-rose-500 scale-110 shadow-lg shadow-rose-500/50'
+                      : isFilled
                         ? 'bg-cyan-400 scale-110 shadow-md shadow-cyan-400/50'
                         : 'bg-slate-800 border border-slate-700'
-                    }`}
+                      }`}
                   />
                 );
               })}
@@ -250,6 +260,46 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
               </div>
             )}
 
+            {/* Isolated Bank Transfers Entry (Manu / Super Admin only) */}
+            {canSeeTransfers && onToggleTransfers && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleTransfers();
+                  onClose();
+                }}
+                className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-left transition-all active:scale-[0.99] ${
+                  isTransfersOpen
+                    ? 'bg-indigo-500/25 border-indigo-400 text-white shadow-md shadow-indigo-500/15'
+                    : 'bg-indigo-500/10 hover:bg-indigo-500/20 border-indigo-400/35 text-white'
+                }`}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-indigo-500/25 border border-indigo-400/35 text-indigo-300 flex items-center justify-center flex-shrink-0">
+                    <Landmark className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold leading-tight text-white">
+                      {isHindi ? 'बैंक ट्रांसफर' : 'Bank Transfers'}
+                    </p>
+                    <p className="text-[11px] text-indigo-200/80 mt-0.5 truncate">
+                      {isTransfersOpen
+                        ? isHindi ? 'अभी खुला है — खर्च पर लौटें' : 'Currently open — tap to return'
+                        : isHindi ? 'खर्च रिपोर्ट से बिल्कुल अलग' : 'Separate from expenses & reports'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-shrink-0">
+                  {transferPendingCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
+                      {transferPendingCount}
+                    </span>
+                  )}
+                  <ChevronRight className="w-4 h-4 text-indigo-300" />
+                </div>
+              </button>
+            )}
+
             {/* 1. Who is using this phone */}
             {!isSuperAdmin && (
               <div>
@@ -267,19 +317,17 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
                         key={profile.id}
                         type="button"
                         onClick={() => handleSelectProfile(profile)}
-                        className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all active:scale-[0.99] border ${
-                          isSelected
-                            ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-sm shadow-cyan-500/10'
-                            : 'bg-slate-800/60 border-slate-700/60 text-slate-300 hover:bg-slate-800'
-                        }`}
+                        className={`w-full p-3 rounded-2xl flex items-center justify-between text-left transition-all active:scale-[0.99] border ${isSelected
+                          ? 'bg-cyan-500/15 border-cyan-400 text-white shadow-sm shadow-cyan-500/10'
+                          : 'bg-slate-800/60 border-slate-700/60 text-slate-300 hover:bg-slate-800'
+                          }`}
                       >
                         <div className="flex items-center gap-3">
                           <div
-                            className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm ${
-                              isSelected
-                                ? 'bg-cyan-500 text-slate-950 font-black'
-                                : 'bg-slate-700 text-slate-300'
-                            }`}
+                            className={`w-9 h-9 rounded-xl flex items-center justify-center font-bold text-sm ${isSelected
+                              ? 'bg-cyan-500 text-slate-950 font-black'
+                              : 'bg-slate-700 text-slate-300'
+                              }`}
                           >
                             {initial}
                           </div>
@@ -320,11 +368,10 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
                 <button
                   type="button"
                   onClick={() => setLanguage('hi')}
-                  className={`py-3 px-3 rounded-xl flex items-center justify-center gap-2 font-bold text-xs transition-all active:scale-95 border ${
-                    language === 'hi'
-                      ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md shadow-cyan-500/20'
-                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                  }`}
+                  className={`py-3 px-3 rounded-xl flex items-center justify-center gap-2 font-bold text-xs transition-all active:scale-95 border ${language === 'hi'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md shadow-cyan-500/20'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    }`}
                 >
                   <Globe className="w-3.5 h-3.5" />
                   <span>हिन्दी</span>
@@ -334,11 +381,10 @@ export default function ProfileSettingsModal({ isOpen, onClose }: ProfileSetting
                 <button
                   type="button"
                   onClick={() => setLanguage('en')}
-                  className={`py-3 px-3 rounded-xl flex items-center justify-center gap-2 font-bold text-xs transition-all active:scale-95 border ${
-                    language === 'en'
-                      ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md shadow-cyan-500/20'
-                      : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                  }`}
+                  className={`py-3 px-3 rounded-xl flex items-center justify-center gap-2 font-bold text-xs transition-all active:scale-95 border ${language === 'en'
+                    ? 'bg-cyan-500 text-slate-950 border-cyan-400 shadow-md shadow-cyan-500/20'
+                    : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
+                    }`}
                 >
                   <Globe className="w-3.5 h-3.5" />
                   <span>English</span>

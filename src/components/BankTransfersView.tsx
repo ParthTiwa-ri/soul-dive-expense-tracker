@@ -336,14 +336,16 @@ export default function BankTransfersView({ transfers, accounts }: BankTransfers
 
   const handleDeleteTransfer = async (transfer: BankTransfer) => {
     try {
+      // Mark voided & pending first so flaky networks retry deletion instead of resurrecting the row
+      await db.bankTransfers.update(transfer.clientUuid, {
+        status: 'voided',
+        syncStatus: 'pending',
+      });
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        await db.bankTransfers.delete(transfer.clientUuid);
-        await deleteRemoteBankTransfer(transfer.clientUuid);
-      } else {
-        await db.bankTransfers.update(transfer.clientUuid, {
-          status: 'voided',
-          syncStatus: 'pending',
-        });
+        const deletedRemote = await deleteRemoteBankTransfer(transfer.clientUuid);
+        if (deletedRemote) {
+          await db.bankTransfers.delete(transfer.clientUuid);
+        }
       }
       broadcastTransferChange();
       setSelectedTransfer(null);

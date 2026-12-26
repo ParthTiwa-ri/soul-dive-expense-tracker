@@ -144,7 +144,12 @@ export default function HomePage() {
 
   return (
     <div className="min-h-screen bg-slate-100/90 text-slate-900 flex flex-col font-sans">
-      <Header />
+      <Header
+        isTransfersOpen={activeTab === 'transfers'}
+        onToggleTransfers={() =>
+          setActiveTab((prev) => (prev === 'transfers' ? 'entry' : 'transfers'))
+        }
+      />
 
       <main className="flex-1 max-w-lg w-full mx-auto p-4 pb-28">
         {/* Offline Alert Banner */}
@@ -206,7 +211,7 @@ export default function HomePage() {
               <button
                 onClick={() => {
                   if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
-                    try { navigator.vibrate(50); } catch (e) {}
+                    try { navigator.vibrate(50); } catch (e) { }
                   }
                   setIsVoiceModalOpen(true);
                 }}

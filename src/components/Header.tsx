@@ -6,7 +6,12 @@ import { CloudOff, RefreshCw, CheckCircle2, Shield } from 'lucide-react';
 import SecretPinModal from '@/components/SecretPinModal';
 import ProfileSettingsModal from '@/components/ProfileSettingsModal';
 
-export default function Header() {
+interface HeaderProps {
+  isTransfersOpen?: boolean;
+  onToggleTransfers?: () => void;
+}
+
+export default function Header({ isTransfersOpen = false, onToggleTransfers }: HeaderProps) {
   const {
     currentUser,
     language,
@@ -41,7 +46,7 @@ export default function Header() {
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const registrations = await navigator.serviceWorker.getRegistrations();
         for (const reg of registrations) {
-          await reg.update().catch(() => {});
+          await reg.update().catch(() => { });
         }
       }
 
@@ -81,36 +86,36 @@ export default function Header() {
   const userInitial = isSuperAdmin
     ? 'P'
     : currentUser.fullName
-    ? currentUser.fullName.trim()[0].toUpperCase()
-    : 'U';
+      ? currentUser.fullName.trim()[0].toUpperCase()
+      : 'U';
 
   return (
     <header className="sticky top-0 z-30 bg-slate-900 text-white shadow-md border-b border-cyan-900/50">
-      <div className="max-w-4xl mx-auto px-4 py-3 flex items-center justify-between">
+      <div className="max-w-4xl mx-auto px-3 sm:px-4 py-3 flex items-center justify-between gap-2">
         {/* Brand Name & Water Icon (Tap 5 times rapidly for Super Admin) */}
         <div
           onClick={handleLogoTap}
-          className="flex items-center gap-2.5 cursor-pointer select-none active:scale-95 transition-transform"
+          className="flex items-center gap-2 sm:gap-2.5 cursor-pointer select-none active:scale-95 transition-transform min-w-0"
           title="Soul Dive"
         >
-          <div className="w-10 h-10 rounded-xl overflow-hidden shadow-lg shadow-cyan-500/20 border border-cyan-400/40 bg-white flex items-center justify-center flex-shrink-0">
+          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl overflow-hidden shadow-lg shadow-cyan-500/20 border border-cyan-400/40 bg-white flex items-center justify-center flex-shrink-0">
             <img src="/icons/icon-192.png" alt="Soul Dive" className="w-full h-full object-cover" />
           </div>
-          <div>
-            <h1 className="text-lg font-bold leading-tight tracking-wide text-white">
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-bold leading-tight tracking-wide text-white truncate">
               Soul Dive <span className="text-cyan-400">{isHindi ? 'खर्चा' : 'Expense'}</span>
             </h1>
-            <p className="text-xs text-slate-400 font-medium">
+            <p className="text-[11px] sm:text-xs text-slate-400 font-medium truncate">
               {isHindi ? 'वाटरपार्क खर्च लेजर' : 'Water Park Ledger'}
             </p>
           </div>
         </div>
 
         {/* Sync Status Badge & Profile Avatar */}
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 flex-shrink-0">
           {/* Offline / Sync Status Indicator */}
           {!isOnline ? (
-            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-semibold">
+            <div className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[11px] sm:text-xs font-semibold whitespace-nowrap">
               <CloudOff className="w-3.5 h-3.5 text-amber-400" />
               <span>{isHindi ? 'ऑफलाइन' : 'Offline'}</span>
             </div>
@@ -119,12 +124,12 @@ export default function Header() {
               type="button"
               onClick={triggerSync}
               disabled={isSyncing}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-xs font-semibold hover:bg-cyan-500/30 transition-all active:scale-95"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 text-[11px] sm:text-xs font-semibold hover:bg-cyan-500/30 transition-all active:scale-95 whitespace-nowrap"
               title={isHindi ? 'सर्वर पर सिंक करें' : 'Sync to server'}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-cyan-400' : 'text-cyan-300'}`} />
               <span>
-                {syncStats.pendingCount} {isHindi ? 'सिंक बाकी' : 'pending'}
+                {syncStats.pendingCount} {isHindi ? 'बाकी' : 'left'}
               </span>
             </button>
           ) : (
@@ -132,7 +137,7 @@ export default function Header() {
               type="button"
               onClick={handleHardRefresh}
               disabled={isHardRefreshing}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-95 text-emerald-400 border border-emerald-500/30 text-xs font-medium transition-all cursor-pointer shadow-sm disabled:opacity-75"
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1 rounded-full bg-emerald-500/10 hover:bg-emerald-500/20 active:scale-95 text-emerald-400 border border-emerald-500/30 text-[11px] sm:text-xs font-medium transition-all cursor-pointer shadow-sm disabled:opacity-75 whitespace-nowrap"
               title={isHindi ? 'नया अपडेट जांचें और रीलोड करें' : 'Check for updates & reload'}
             >
               {isHardRefreshing ? (
@@ -149,15 +154,14 @@ export default function Header() {
             </button>
           )}
 
-          {/* Profile Avatar Button (Option 1) */}
+          {/* Profile Avatar Button */}
           <button
             type="button"
             onClick={() => setIsSettingsOpen(true)}
-            className={`relative flex items-center justify-center transition-all active:scale-95 select-none ${
-              isSuperAdmin
-                ? 'w-9 h-9 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-400 text-slate-950 font-black shadow-lg shadow-amber-500/30 ring-2 ring-amber-400/80 hover:ring-amber-300'
-                : 'w-9 h-9 rounded-full bg-gradient-to-tr from-cyan-600 to-teal-400 text-white font-black text-sm shadow-md shadow-cyan-950/60 border border-cyan-300/40 hover:ring-2 hover:ring-cyan-400/60'
-            }`}
+            className={`relative flex items-center justify-center transition-all active:scale-95 select-none ${isSuperAdmin
+              ? 'w-9 h-9 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-400 text-slate-950 font-black shadow-lg shadow-amber-500/30 ring-2 ring-amber-400/80 hover:ring-amber-300'
+              : 'w-9 h-9 rounded-full bg-gradient-to-tr from-cyan-600 to-teal-400 text-white font-black text-sm shadow-md shadow-cyan-950/60 border border-cyan-300/40 hover:ring-2 hover:ring-cyan-400/60'
+              }`}
             title={isHindi ? `${currentUser.fullName} (सेटिंग्स)` : `${currentUser.fullName} (Settings)`}
             aria-label="Profile and Settings"
           >
@@ -174,6 +178,8 @@ export default function Header() {
       <ProfileSettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
+        isTransfersOpen={isTransfersOpen}
+        onToggleTransfers={onToggleTransfers}
       />
 
       {/* Secret PIN Entry Backdoor Modal (5-tap on logo) */}

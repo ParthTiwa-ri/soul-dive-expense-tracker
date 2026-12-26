@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useApp } from '@/context/AppContext';
-import { PlusCircle, BookOpen, BarChart3, ShieldCheck, ArrowLeftRight } from 'lucide-react';
+import { PlusCircle, BookOpen, BarChart3, ShieldCheck } from 'lucide-react';
 import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
 
 export type AppTab = 'entry' | 'ledger' | 'dashboard' | 'approvals' | 'transfers';
@@ -26,7 +26,7 @@ export default function BottomNav({
     {
       id: 'entry' as const,
       labelHi: 'खर्च दर्ज करें',
-      labelEn: 'Add Expense',
+      labelEn: 'Add',
       icon: PlusCircle,
       requiresOwner: false,
     },
@@ -47,67 +47,49 @@ export default function BottomNav({
     {
       id: 'approvals' as const,
       labelHi: 'सत्यापन',
-      labelEn: 'Approvals',
+      labelEn: 'Approve',
       icon: ShieldCheck,
       badge: pendingApprovalsCount,
       requiresOwner: true,
     },
-    {
-      id: 'transfers' as const,
-      labelHi: 'ट्रांसफर',
-      labelEn: 'Transfers',
-      icon: ArrowLeftRight,
-      requiresOwner: true,
-    },
   ];
 
-  // Contributor sees 3 simple tabs; Manu (owner) / Super Admin sees 5 tabs including Approvals & Transfers
+  // Contributor sees 3 simple tabs; Manu (owner) / Super Admin sees 4 spacious tabs
+  // (Bank Transfers lives in the top header button for clean separation & breathing room)
   const visibleTabs = allTabs.filter((tab) => !tab.requiresOwner || isOwner);
-  const gridColsClass =
-    visibleTabs.length === 3
-      ? 'grid-cols-3'
-      : visibleTabs.length === 4
-      ? 'grid-cols-4'
-      : 'grid-cols-5';
+  const gridColsClass = visibleTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-4';
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 safe-bottom shadow-lg">
-      <div className={`max-w-lg mx-auto grid ${gridColsClass} px-1.5 py-1.5`}>
+      <div className={`max-w-md mx-auto grid ${gridColsClass} gap-1 px-3 py-1.5`}>
         {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
-          const isTransfers = tab.id === 'transfers';
           const badgeCount = (tab as any).badge || 0;
 
           return (
             <button
               key={tab.id}
               onClick={() => onSelectTab(tab.id)}
-              className={`relative flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-all duration-150 active:scale-95 ${
+              className={`relative flex flex-col items-center justify-center py-1.5 px-2 rounded-2xl transition-all duration-150 active:scale-95 ${
                 isActive
-                  ? isTransfers
-                    ? 'text-indigo-700 font-bold bg-indigo-50/90'
-                    : 'text-cyan-700 font-bold bg-cyan-50/80'
+                  ? 'text-cyan-700 font-bold bg-cyan-50/90'
                   : 'text-slate-500 hover:text-slate-700 font-medium'
               }`}
             >
-              <div className="relative">
+              <div className="relative inline-flex items-center justify-center">
                 <Icon
                   className={`w-5 h-5 mb-0.5 ${
-                    isActive
-                      ? isTransfers
-                        ? 'stroke-[2.5px] text-indigo-600'
-                        : 'stroke-[2.5px] text-cyan-600'
-                      : 'stroke-[1.75px]'
+                    isActive ? 'stroke-[2.5px] text-cyan-600' : 'stroke-[1.75px]'
                   }`}
                 />
                 {badgeCount > 0 && (
-                  <span className="absolute -top-1 -right-2 px-1.5 py-0.2 bg-amber-500 text-white text-[9px] font-black rounded-full shadow-sm">
-                    {badgeCount}
+                  <span className="absolute -top-1.5 -right-3.5 min-w-[18px] h-[16px] px-1 flex items-center justify-center bg-amber-500 text-white text-[9px] leading-none font-black rounded-full ring-2 ring-white shadow-sm">
+                    {badgeCount > 99 ? '99+' : badgeCount}
                   </span>
                 )}
               </div>
-              <span className="text-[10px] sm:text-[11px] leading-tight truncate max-w-full">
+              <span className="text-[11px] leading-tight truncate max-w-full">
                 {isHindi ? tab.labelHi : tab.labelEn}
               </span>
             </button>

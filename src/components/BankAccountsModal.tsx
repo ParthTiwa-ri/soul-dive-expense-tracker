@@ -134,14 +134,16 @@ export default function BankAccountsModal({
 
   const handleDelete = async (acc: BankAccount) => {
     try {
+      // Mark inactive & pending first so flaky networks retry deletion cleanly
+      await db.bankAccounts.update(acc.clientUuid, {
+        isActive: false,
+        syncStatus: 'pending',
+      });
       if (typeof navigator !== 'undefined' && navigator.onLine) {
-        await db.bankAccounts.delete(acc.clientUuid);
-        await deleteRemoteBankAccount(acc.clientUuid);
-      } else {
-        await db.bankAccounts.update(acc.clientUuid, {
-          isActive: false,
-          syncStatus: 'pending',
-        });
+        const deletedRemote = await deleteRemoteBankAccount(acc.clientUuid);
+        if (deletedRemote) {
+          await db.bankAccounts.delete(acc.clientUuid);
+        }
       }
       broadcastTransferChange();
       if (editingUuid === acc.clientUuid) resetForm();

@@ -305,18 +305,28 @@ export async function syncBankTransfers(): Promise<{ syncedCount: number; failed
         if (!acc.isActive) {
           await db.bankAccounts.delete(acc.clientUuid);
         } else {
-          await db.bankAccounts.update(acc.clientUuid, {
-            id: result.id || acc.clientUuid,
-            syncStatus: 'synced',
-            syncError: undefined,
-          });
+          const latest = await db.bankAccounts.get(acc.clientUuid);
+          if (latest?.syncStatus === 'syncing') {
+            await db.bankAccounts.update(acc.clientUuid, {
+              id: result.id || acc.clientUuid,
+              syncStatus: 'synced',
+              syncError: undefined,
+            });
+          } else if (latest) {
+            await db.bankAccounts.update(acc.clientUuid, {
+              id: result.id || acc.clientUuid,
+            });
+          }
         }
         syncedCount++;
       } catch (err: any) {
-        await db.bankAccounts.update(acc.clientUuid, {
-          syncStatus: 'failed',
-          syncError: err?.message || 'Sync error',
-        });
+        const latest = await db.bankAccounts.get(acc.clientUuid);
+        if (latest?.syncStatus === 'syncing') {
+          await db.bankAccounts.update(acc.clientUuid, {
+            syncStatus: 'failed',
+            syncError: err?.message || 'Sync error',
+          });
+        }
         failedCount++;
       }
     }
@@ -361,19 +371,31 @@ export async function syncBankTransfers(): Promise<{ syncedCount: number; failed
           await db.bankTransfers.delete(trf.clientUuid);
           broadcastTransferDelete(trf.clientUuid);
         } else {
-          await db.bankTransfers.update(trf.clientUuid, {
-            id: result.id || trf.clientUuid,
-            syncStatus: 'synced',
-            serverCreatedAt: result.serverCreatedAt || new Date().toISOString(),
-            syncError: undefined,
-          });
+          // Only mark synced if the user did not make a newer edit while this upload was in flight
+          const latest = await db.bankTransfers.get(trf.clientUuid);
+          if (latest?.syncStatus === 'syncing') {
+            await db.bankTransfers.update(trf.clientUuid, {
+              id: result.id || trf.clientUuid,
+              syncStatus: 'synced',
+              serverCreatedAt: result.serverCreatedAt || new Date().toISOString(),
+              syncError: undefined,
+            });
+          } else if (latest) {
+            await db.bankTransfers.update(trf.clientUuid, {
+              id: result.id || trf.clientUuid,
+              serverCreatedAt: result.serverCreatedAt || latest.serverCreatedAt,
+            });
+          }
         }
         syncedCount++;
       } catch (err: any) {
-        await db.bankTransfers.update(trf.clientUuid, {
-          syncStatus: 'failed',
-          syncError: err?.message || 'Sync error',
-        });
+        const latest = await db.bankTransfers.get(trf.clientUuid);
+        if (latest?.syncStatus === 'syncing') {
+          await db.bankTransfers.update(trf.clientUuid, {
+            syncStatus: 'failed',
+            syncError: err?.message || 'Sync error',
+          });
+        }
         failedCount++;
       }
     }
