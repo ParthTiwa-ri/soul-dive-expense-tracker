@@ -1,4 +1,4 @@
-import { db } from './db';
+import { db, saveTransferReceipt, getTransferReceipt, deleteTransferReceipt } from './db';
 import { BankAccount, BankTransfer } from '@/types';
 import { supabase } from './supabase';
 import { getTodayIST } from './constants';
@@ -138,7 +138,11 @@ export async function pullRemoteBankAccounts(options?: { full?: boolean }): Prom
       if (!clientUuid) continue;
 
       if (r.is_active === false || r.isActive === false) {
-        await db.bankAccounts.delete(clientUuid);
+        const exists = await db.bankAccounts.get(clientUuid);
+        if (exists) {
+          await db.bankAccounts.delete(clientUuid);
+          pulledCount++;
+        }
         continue;
       }
 
@@ -185,26 +189,22 @@ export async function pullRemoteBankAccounts(options?: { full?: boolean }): Prom
     }
 
     if (data.source === 'supabase') {
-      const activeSet = new Set<string>(
-        Array.isArray(data.activeUuids) ? data.activeUuids.filter(Boolean) : Array.from(remoteUuids)
-      );
-      const localSynced = await db.bankAccounts.filter((a) => a.syncStatus === 'synced').toArray();
-      for (const acc of localSynced) {
-        if (!activeSet.has(acc.clientUuid)) {
-          await db.bankAccounts.delete(acc.clientUuid);
-          pulledCount++;
+      if (data.truncated === true) {
+        console.warn('Bank accounts sync response truncated; skipping deletion reconciliation and cursor advance.');
+      } else {
+        if (!data.tombstones && Array.isArray(data.activeUuids)) {
+          const activeSet = new Set<string>(data.activeUuids.filter(Boolean));
+          const localSynced = await db.bankAccounts.filter((a) => a.syncStatus === 'synced').toArray();
+          for (const acc of localSynced) {
+            if (!activeSet.has(acc.clientUuid)) {
+              await db.bankAccounts.delete(acc.clientUuid);
+              pulledCount++;
+            }
+          }
         }
-      }
 
-      if (data.delta === true && Array.isArray(data.activeUuids) && !options?.full) {
-        const localKeys = new Set(await db.bankAccounts.toCollection().primaryKeys());
-        const hasMissingActive = data.activeUuids.some((uuid: string) => uuid && !localKeys.has(uuid));
-        if (hasMissingActive) {
-          return pulledCount + (await pullRemoteBankAccounts({ full: true }));
-        }
+        saveLastPullTime(ACCOUNTS_LAST_PULL_KEY, data.serverTime);
       }
-
-      saveLastPullTime(ACCOUNTS_LAST_PULL_KEY, data.serverTime);
     }
 
     return pulledCount;
@@ -233,14 +233,18 @@ export async function pullRemoteBankTransfers(options?: { full?: boolean }): Pro
     const remoteUuids = new Set<string>(
       remoteRecords.map((r: any) => r.clientUuid || r.client_uuid).filter(Boolean)
     );
-    const receiptsToFetch = new Set<string>();
 
     for (const r of remoteRecords) {
       const clientUuid = r.clientUuid || r.client_uuid;
       if (!clientUuid) continue;
 
       if (r.status === 'voided') {
-        await db.bankTransfers.delete(clientUuid);
+        const exists = await db.bankTransfers.get(clientUuid);
+        if (exists) {
+          await db.bankTransfers.delete(clientUuid);
+          pulledCount++;
+        }
+        await deleteTransferReceipt(clientUuid);
         continue;
       }
 
@@ -284,22 +288,14 @@ export async function pullRemoteBankTransfers(options?: { full?: boolean }): Pro
           serverCreatedAt: r.serverCreatedAt ?? r.created_at,
           syncStatus: 'synced',
           hasReceipt,
-          receiptDataUrl: remoteReceiptUrl || undefined,
         };
         await db.bankTransfers.put(trf);
-        if (hasReceipt && !remoteReceiptUrl) {
-          receiptsToFetch.add(clientUuid);
+        if (hasReceipt && remoteReceiptUrl) {
+          await saveTransferReceipt(clientUuid, remoteReceiptUrl);
         }
         pulledCount++;
       } else if (existing.syncStatus === 'synced') {
         const nextHasReceipt = remoteHasReceipt !== undefined ? remoteHasReceipt : existing.hasReceipt;
-        // Preserve locally cached receipt screenshot when lightweight list omits receipt_data_url
-        const nextReceiptUrl =
-          remoteHasReceipt === false
-            ? undefined
-            : remoteReceiptUrl !== undefined
-            ? remoteReceiptUrl || undefined
-            : existing.receiptDataUrl;
 
         const hasChanged =
           (remoteAmount > 0 && remoteAmount !== existing.amountPaise) ||
@@ -309,8 +305,7 @@ export async function pullRemoteBankTransfers(options?: { full?: boolean }): Pro
           (remoteDate && remoteDate !== existing.transferDate) ||
           (remoteRef || undefined) !== existing.referenceNo ||
           (remoteNotes || undefined) !== existing.notes ||
-          (remoteHasReceipt !== undefined && remoteHasReceipt !== existing.hasReceipt) ||
-          nextReceiptUrl !== existing.receiptDataUrl;
+          (remoteHasReceipt !== undefined && remoteHasReceipt !== existing.hasReceipt);
 
         if (hasChanged) {
           await db.bankTransfers.update(clientUuid, {
@@ -326,56 +321,36 @@ export async function pullRemoteBankTransfers(options?: { full?: boolean }): Pro
             referenceNo: remoteRef || undefined,
             notes: remoteNotes || undefined,
             hasReceipt: nextHasReceipt,
-            receiptDataUrl: nextReceiptUrl,
+            receiptDataUrl: undefined,
           });
           pulledCount++;
         }
 
-        if (nextHasReceipt && !nextReceiptUrl) {
-          receiptsToFetch.add(clientUuid);
+        if (remoteHasReceipt === false) {
+          await deleteTransferReceipt(clientUuid);
+        } else if (remoteReceiptUrl) {
+          await saveTransferReceipt(clientUuid, remoteReceiptUrl);
         }
       }
     }
 
     if (data.source === 'supabase') {
-      const activeSet = new Set<string>(
-        Array.isArray(data.activeUuids) ? data.activeUuids.filter(Boolean) : Array.from(remoteUuids)
-      );
-      const localSynced = await db.bankTransfers.filter((t) => t.syncStatus === 'synced').toArray();
-      for (const trf of localSynced) {
-        if (!activeSet.has(trf.clientUuid)) {
-          await db.bankTransfers.delete(trf.clientUuid);
-          pulledCount++;
+      if (data.truncated === true) {
+        console.warn('Bank transfers sync response truncated; skipping deletion reconciliation and cursor advance.');
+      } else {
+        if (!data.tombstones && Array.isArray(data.activeUuids)) {
+          const activeSet = new Set<string>(data.activeUuids.filter(Boolean));
+          const localSynced = await db.bankTransfers.filter((t) => t.syncStatus === 'synced').toArray();
+          for (const trf of localSynced) {
+            if (!activeSet.has(trf.clientUuid)) {
+              await db.bankTransfers.delete(trf.clientUuid);
+              await deleteTransferReceipt(trf.clientUuid);
+              pulledCount++;
+            }
+          }
         }
-      }
 
-      if (data.delta === true && Array.isArray(data.activeUuids) && !options?.full) {
-        const localKeys = new Set(await db.bankTransfers.toCollection().primaryKeys());
-        const hasMissingActive = data.activeUuids.some((uuid: string) => uuid && !localKeys.has(uuid));
-        if (hasMissingActive) {
-          return pulledCount + (await pullRemoteBankTransfers({ full: true }));
-        }
-      }
-
-      saveLastPullTime(TRANSFERS_LAST_PULL_KEY, data.serverTime);
-    }
-
-    const localMissingReceipts = await db.bankTransfers
-      .filter((t) => t.syncStatus === 'synced' && t.hasReceipt && !t.receiptDataUrl)
-      .toArray();
-    for (const item of localMissingReceipts) {
-      receiptsToFetch.add(item.clientUuid);
-    }
-
-    for (const uuid of receiptsToFetch) {
-      if (confirmedMissingTransferReceipts.has(uuid)) continue;
-      const receiptUrl = await fetchTransferReceipt(uuid);
-      if (receiptUrl) {
-        const latest = await db.bankTransfers.get(uuid);
-        if (latest && latest.syncStatus === 'synced' && latest.hasReceipt) {
-          await db.bankTransfers.update(uuid, { receiptDataUrl: receiptUrl });
-          pulledCount++;
-        }
+        saveLastPullTime(TRANSFERS_LAST_PULL_KEY, data.serverTime);
       }
     }
 
@@ -457,6 +432,9 @@ async function runTransferSyncPass(options?: { full?: boolean }): Promise<{ sync
         syncStatus: 'syncing',
         lastSyncAttemptAt: new Date().toISOString(),
       });
+      const receiptDataUrl = trf.hasReceipt
+        ? (await getTransferReceipt(trf.clientUuid)) || trf.receiptDataUrl
+        : undefined;
       const res = await fetch('/api/sync/transfers', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -478,16 +456,17 @@ async function runTransferSyncPass(options?: { full?: boolean }): Promise<{ sync
           recordedByName: trf.recordedByName,
           deviceCreatedAt: trf.deviceCreatedAt,
           hasReceipt: trf.hasReceipt,
-          receiptDataUrl: trf.receiptDataUrl,
+          receiptDataUrl,
         }),
       });
       if (!res.ok) throw new Error(`Transfer sync status ${res.status}`);
       const result = await res.json();
-      if (trf.hasReceipt && trf.receiptDataUrl) {
+      if (trf.hasReceipt && receiptDataUrl) {
         confirmedMissingTransferReceipts.delete(trf.clientUuid);
       }
       if (trf.status === 'voided') {
         await db.bankTransfers.delete(trf.clientUuid);
+        await deleteTransferReceipt(trf.clientUuid);
         broadcastTransferDelete(trf.clientUuid);
       } else {
         // Only mark synced if the user did not make a newer edit while this upload was in flight
@@ -622,6 +601,7 @@ export async function applyRemoteTransferRealtimeEvent(
 
   if (eventType === 'DELETE' || row.status === 'voided') {
     await db.bankTransfers.delete(clientUuid);
+    await deleteTransferReceipt(clientUuid);
     return;
   }
 
@@ -648,13 +628,12 @@ export async function applyRemoteTransferRealtimeEvent(
       serverCreatedAt: row.created_at || undefined,
       syncStatus: 'synced',
       hasReceipt: Boolean(row.has_receipt),
-      receiptDataUrl: row.receipt_data_url || undefined,
     });
+    if (row.has_receipt && row.receipt_data_url) {
+      await saveTransferReceipt(clientUuid, row.receipt_data_url);
+    }
   } else if (existing.syncStatus === 'synced') {
     const nextHasReceipt = row.has_receipt !== undefined ? Boolean(row.has_receipt) : existing.hasReceipt;
-    const nextReceiptUrl = nextHasReceipt
-      ? (row.receipt_data_url || existing.receiptDataUrl)
-      : undefined;
     await db.bankTransfers.update(clientUuid, {
       amountPaise: Number(row.amount_paise ?? row.amountPaise) || existing.amountPaise,
       transferMode: row.transfer_mode || existing.transferMode || 'bank_transfer',
@@ -667,7 +646,12 @@ export async function applyRemoteTransferRealtimeEvent(
       referenceNo: row.reference_no || undefined,
       notes: row.notes || undefined,
       hasReceipt: nextHasReceipt,
-      receiptDataUrl: nextReceiptUrl,
+      receiptDataUrl: undefined,
     });
+    if (!nextHasReceipt) {
+      await deleteTransferReceipt(clientUuid);
+    } else if (row.receipt_data_url) {
+      await saveTransferReceipt(clientUuid, row.receipt_data_url);
+    }
   }
 }

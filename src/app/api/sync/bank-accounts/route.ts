@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient } from '../../../../lib/supabase';
+import { fetchAllSupabasePages } from '../../../../lib/supabasePagination';
 
 interface StoredBankAccount {
   id: string;
@@ -28,18 +29,26 @@ export async function POST(req: NextRequest) {
     const supabase = getSupabaseServerClient();
 
     if (body.isActive === false) {
+      const nowIso = new Date().toISOString();
       if (supabase) {
         try {
           const { error: delError } = await supabase
             .from('bank_accounts')
-            .delete()
+            .update({ is_active: false, updated_at: nowIso })
             .eq('client_uuid', clientUuid);
-          if (delError) console.warn('Supabase bank account delete error:', delError);
+          if (delError) console.warn('Supabase bank account soft-delete error:', delError);
         } catch (err) {
-          console.warn('Supabase bank account delete failed:', err);
+          console.warn('Supabase bank account soft-delete failed:', err);
         }
       }
-      localFallbackAccounts.delete(clientUuid);
+      const existingFallback = localFallbackAccounts.get(clientUuid);
+      if (existingFallback) {
+        localFallbackAccounts.set(clientUuid, {
+          ...existingFallback,
+          isActive: false,
+          updatedAt: nowIso,
+        });
+      }
       return NextResponse.json({ clientUuid, status: 'deleted' });
     }
 
@@ -165,54 +174,73 @@ export async function GET(req?: NextRequest) {
     try {
       const serverTime = new Date().toISOString();
 
+      // Delta sync with soft-delete tombstones (is_active = false) — no full activeUuids scan
       if (validSince) {
-        const [changedRes, uuidsRes] = await Promise.all([
+        const changedRes = await fetchAllSupabasePages((from, to) =>
           supabase
             .from('bank_accounts')
             .select(ACCOUNT_LIST_COLUMNS)
-            .eq('is_active', true)
             .gt('updated_at', validSince)
-            .order('name', { ascending: true }),
-          supabase
-            .from('bank_accounts')
-            .select('client_uuid')
-            .eq('is_active', true),
-        ]);
+            .order('name', { ascending: true })
+            .order('id', { ascending: true })
+            .range(from, to)
+        );
 
-        if (changedRes.error || uuidsRes.error) {
-          const err = changedRes.error || uuidsRes.error;
-          return NextResponse.json({ error: err?.message || 'Delta fetch error', records: [] }, { status: 500 });
+        if (changedRes.error) {
+          return NextResponse.json({ error: changedRes.error?.message || 'Delta fetch error', records: [], truncated: true }, { status: 500 });
         }
 
         return NextResponse.json({
           delta: true,
+          tombstones: true,
+          truncated: changedRes.truncated,
           serverTime,
-          records: changedRes.data || [],
-          activeUuids: (uuidsRes.data || []).map((r) => r.client_uuid).filter(Boolean),
+          records: changedRes.rows,
           source: 'supabase',
         });
       }
 
-      const { data: records, error } = await supabase
-        .from('bank_accounts')
-        .select(ACCOUNT_LIST_COLUMNS)
-        .eq('is_active', true)
-        .order('name', { ascending: true });
+      const fullRes = await fetchAllSupabasePages((from, to) =>
+        supabase
+          .from('bank_accounts')
+          .select(ACCOUNT_LIST_COLUMNS)
+          .eq('is_active', true)
+          .order('name', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
 
-      if (error) {
-        return NextResponse.json({ error: error.message, records: [] }, { status: 500 });
+      if (fullRes.error) {
+        return NextResponse.json({ error: fullRes.error.message, records: [], truncated: true }, { status: 500 });
       }
 
       return NextResponse.json({
         delta: false,
+        truncated: fullRes.truncated,
         serverTime,
-        records: records || [],
-        activeUuids: (records || []).map((r) => r.client_uuid).filter(Boolean),
+        records: fullRes.rows,
+        activeUuids: fullRes.rows.map((r: any) => r.client_uuid).filter(Boolean),
         source: 'supabase',
       });
     } catch (err: any) {
       return NextResponse.json({ error: err?.message || 'Database error', records: [] }, { status: 500 });
     }
+  }
+
+  if (validSince) {
+    const sinceMs = Date.parse(validSince);
+    const records = Array.from(localFallbackAccounts.values())
+      .filter((a) => Date.parse(a.updatedAt) > sinceMs)
+      .sort((a, b) => a.name.localeCompare(b.name));
+
+    return NextResponse.json({
+      delta: true,
+      tombstones: true,
+      truncated: false,
+      serverTime: new Date().toISOString(),
+      records,
+      source: 'local_memory',
+    });
   }
 
   const records = Array.from(localFallbackAccounts.values())
@@ -221,6 +249,7 @@ export async function GET(req?: NextRequest) {
 
   return NextResponse.json({
     delta: false,
+    truncated: false,
     serverTime: new Date().toISOString(),
     records,
     activeUuids: records.map((r) => r.clientUuid),
@@ -243,12 +272,13 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Missing clientUuid' }, { status: 400 });
     }
 
+    const nowIso = new Date().toISOString();
     const supabase = getSupabaseServerClient();
     if (supabase) {
       try {
         const { error: delError } = await supabase
           .from('bank_accounts')
-          .delete()
+          .update({ is_active: false, updated_at: nowIso })
           .eq('client_uuid', clientUuid);
         if (delError) {
           return NextResponse.json({ error: delError.message }, { status: 500 });
@@ -258,7 +288,14 @@ export async function DELETE(req: NextRequest) {
       }
     }
 
-    localFallbackAccounts.delete(clientUuid);
+    const existingFallback = localFallbackAccounts.get(clientUuid);
+    if (existingFallback) {
+      localFallbackAccounts.set(clientUuid, {
+        ...existingFallback,
+        isActive: false,
+        updatedAt: nowIso,
+      });
+    }
     return NextResponse.json({ clientUuid, status: 'deleted' });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'Delete error' }, { status: 500 });

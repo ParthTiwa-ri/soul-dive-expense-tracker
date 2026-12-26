@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSupabaseServerClient, isSupabaseConfigured } from '../../../../lib/supabase';
 import { getTodayIST } from '../../../../lib/constants';
+import { fetchAllSupabasePages } from '../../../../lib/supabasePagination';
 
 // In-memory fallback ledger for local development before Supabase keys are configured
 interface StoredServerExpense {
@@ -34,6 +35,7 @@ interface StoredServerExpense {
   serverCreatedAt: string;
   hasReceipt: boolean;
   receiptDataUrl?: string;
+  updatedAt?: string;
 }
 
 const localFallbackLedger: Map<string, StoredServerExpense> = new Map();
@@ -49,17 +51,36 @@ export async function POST(req: NextRequest) {
 
     const supabase = getSupabaseServerClient();
 
-    // 1. If deleting / voiding an expense, remove from both Supabase and memory ledger
+    // 1. Soft-delete tombstone: mark voided & clear heavy photo so deleted rows stay tiny (~400 bytes)
+    //    and delta sync (?since=) delivers deletions without sending full activeUuids lists.
     if (body.status === 'voided') {
+      const nowIso = new Date().toISOString();
       if (supabase) {
         try {
-          const { error: delError } = await supabase.from('expenses').delete().eq('client_uuid', clientUuid);
-          if (delError) console.warn('Supabase delete error:', delError);
+          const { error: delError } = await supabase
+            .from('expenses')
+            .update({
+              status: 'voided',
+              has_receipt: false,
+              receipt_data_url: null,
+              updated_at: nowIso,
+            })
+            .eq('client_uuid', clientUuid);
+          if (delError) console.warn('Supabase soft-delete error:', delError);
         } catch (err) {
-          console.warn('Supabase delete failed:', err);
+          console.warn('Supabase soft-delete failed:', err);
         }
       }
-      localFallbackLedger.delete(clientUuid);
+      const existingFallback = localFallbackLedger.get(clientUuid);
+      if (existingFallback) {
+        localFallbackLedger.set(clientUuid, {
+          ...existingFallback,
+          status: 'voided',
+          hasReceipt: false,
+          receiptDataUrl: undefined,
+          updatedAt: nowIso,
+        });
+      }
       return NextResponse.json({ clientUuid, status: 'deleted', message: 'Expense deleted/voided' });
     }
 
@@ -264,6 +285,7 @@ export async function POST(req: NextRequest) {
           : body.receiptDataUrl !== undefined
           ? body.receiptDataUrl
           : existing.receiptDataUrl,
+        updatedAt: new Date().toISOString(),
       };
       localFallbackLedger.set(clientUuid, updatedRecord);
 
@@ -310,6 +332,7 @@ export async function POST(req: NextRequest) {
       serverCreatedAt,
       hasReceipt: Boolean(body.hasReceipt),
       receiptDataUrl: body.receiptDataUrl,
+      updatedAt: serverCreatedAt,
     };
 
     localFallbackLedger.set(clientUuid, newExpense);
@@ -362,65 +385,65 @@ export async function GET(req?: NextRequest) {
 
       const serverTime = new Date().toISOString();
 
-      // 2. Delta sync mode: return ONLY rows changed since `since` (excluding heavy receipt_data_url)
-      //    plus lightweight `activeUuids` so remote deletions stay 100% in sync.
+      // 2. Delta sync mode with soft-delete tombstones:
+      //    Returns ONLY rows changed since `since` (including `status = 'voided'` tombstones).
+      //    No longer fetches or sends the full `activeUuids` array — stays O(changed rows) forever.
       if (validSince) {
-        const [changedRes, uuidsRes] = await Promise.all([
+        const changedRes = await fetchAllSupabasePages((from, to) =>
           supabase
             .from('expenses')
             .select(EXPENSE_LIST_COLUMNS)
-            .neq('status', 'voided')
             .gt('updated_at', validSince)
             .order('updated_at', { ascending: false })
-            .limit(5000),
-          supabase
-            .from('expenses')
-            .select('client_uuid')
-            .neq('status', 'voided')
-            .limit(5000),
-        ]);
+            .order('id', { ascending: false })
+            .range(from, to)
+        );
 
-        if (changedRes.error || uuidsRes.error) {
-          const err = changedRes.error || uuidsRes.error;
-          console.error('Supabase delta fetch error in GET /api/sync/expenses:', err);
+        if (changedRes.error) {
+          console.error('Supabase delta fetch error in GET /api/sync/expenses:', changedRes.error);
           return NextResponse.json(
-            { error: err?.message || 'Delta fetch error', totalCount: 0, records: [] },
+            { error: changedRes.error?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
             { status: 500 }
           );
         }
 
         return NextResponse.json({
           delta: true,
+          tombstones: true,
+          truncated: changedRes.truncated,
           serverTime,
-          totalCount: changedRes.data?.length || 0,
-          records: changedRes.data || [],
-          activeUuids: (uuidsRes.data || []).map((r) => r.client_uuid).filter(Boolean),
+          totalCount: changedRes.rows.length,
+          records: changedRes.rows,
           source: 'supabase',
         });
       }
 
-      // 3. Full lightweight pull (NO base64 receipt_data_url blobs)
-      const { data: records, error } = await supabase
-        .from('expenses')
-        .select(EXPENSE_LIST_COLUMNS)
-        .neq('status', 'voided')
-        .order('created_at', { ascending: false })
-        .limit(5000);
+      // 3. Full lightweight pull (NO base64 receipt_data_url blobs, paginated in 1,000-row chunks)
+      const fullRes = await fetchAllSupabasePages((from, to) =>
+        supabase
+          .from('expenses')
+          .select(EXPENSE_LIST_COLUMNS)
+          .neq('status', 'voided')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      );
 
-      if (error) {
-        console.error('Supabase fetch error in GET /api/sync/expenses:', error);
+      if (fullRes.error) {
+        console.error('Supabase fetch error in GET /api/sync/expenses:', fullRes.error);
         return NextResponse.json(
-          { error: error.message, totalCount: 0, records: [] },
+          { error: fullRes.error.message, totalCount: 0, records: [], truncated: true },
           { status: 500 }
         );
       }
 
       return NextResponse.json({
         delta: false,
+        truncated: fullRes.truncated,
         serverTime,
-        totalCount: records?.length || 0,
-        records: records || [],
-        activeUuids: (records || []).map((r) => r.client_uuid).filter(Boolean),
+        totalCount: fullRes.rows.length,
+        records: fullRes.rows,
+        activeUuids: fullRes.rows.map((r: any) => r.client_uuid).filter(Boolean),
         source: 'supabase',
       });
     } catch (err: any) {
@@ -432,12 +455,30 @@ export async function GET(req?: NextRequest) {
     }
   }
 
-  // Fallback to local memory ledger (strictly exclude voided/deleted)
+  // Fallback to local memory ledger (supports delta tombstones and full active pulls)
   if (receiptFor) {
     const match = localFallbackLedger.get(receiptFor);
     return NextResponse.json({
       clientUuid: receiptFor,
       receiptDataUrl: match?.receiptDataUrl || null,
+    });
+  }
+
+  if (validSince) {
+    const sinceMs = Date.parse(validSince);
+    const records = Array.from(localFallbackLedger.values())
+      .filter((e) => Date.parse(e.updatedAt || e.serverCreatedAt) > sinceMs)
+      .sort((a, b) => Date.parse(b.updatedAt || b.serverCreatedAt) - Date.parse(a.updatedAt || a.serverCreatedAt))
+      .map(({ receiptDataUrl: _omit, ...rest }) => rest);
+
+    return NextResponse.json({
+      delta: true,
+      tombstones: true,
+      truncated: false,
+      serverTime: new Date().toISOString(),
+      totalCount: records.length,
+      records,
+      source: 'local_memory',
     });
   }
 
@@ -448,6 +489,7 @@ export async function GET(req?: NextRequest) {
 
   return NextResponse.json({
     delta: false,
+    truncated: false,
     serverTime: new Date().toISOString(),
     totalCount: records.length,
     records,
@@ -471,21 +513,39 @@ export async function DELETE(req: NextRequest) {
       return NextResponse.json({ error: 'Missing clientUuid' }, { status: 400 });
     }
 
+    const nowIso = new Date().toISOString();
     const supabase = getSupabaseServerClient();
     if (supabase) {
       try {
-        const { error: delError } = await supabase.from('expenses').delete().eq('client_uuid', clientUuid);
+        const { error: delError } = await supabase
+          .from('expenses')
+          .update({
+            status: 'voided',
+            has_receipt: false,
+            receipt_data_url: null,
+            updated_at: nowIso,
+          })
+          .eq('client_uuid', clientUuid);
         if (delError) {
-          console.error('Supabase delete error:', delError);
+          console.error('Supabase soft-delete error:', delError);
           return NextResponse.json({ error: delError.message }, { status: 500 });
         }
       } catch (err: any) {
-        console.error('Supabase delete failed:', err);
+        console.error('Supabase soft-delete failed:', err);
         return NextResponse.json({ error: err.message }, { status: 500 });
       }
     }
 
-    localFallbackLedger.delete(clientUuid);
+    const existingFallback = localFallbackLedger.get(clientUuid);
+    if (existingFallback) {
+      localFallbackLedger.set(clientUuid, {
+        ...existingFallback,
+        status: 'voided',
+        hasReceipt: false,
+        receiptDataUrl: undefined,
+        updatedAt: nowIso,
+      });
+    }
 
     return NextResponse.json({
       success: true,

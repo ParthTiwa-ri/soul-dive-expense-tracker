@@ -4,7 +4,8 @@ import React, { useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/context/AppContext';
 import { BankAccount, BankTransfer } from '@/types';
-import { db } from '@/lib/db';
+import { db, deleteTransferReceipt } from '@/lib/db';
+import { ReceiptThumbnail, useReceiptUrl } from '@/components/ReceiptThumbnail';
 import { formatINR, formatDateIST, getDateStringIST, getTodayIST } from '@/lib/constants';
 import { deleteRemoteBankTransfer, broadcastTransferChange } from '@/lib/transferSyncEngine';
 import {
@@ -73,6 +74,12 @@ export default function BankTransfersView({
   const [isExportOpen, setIsExportOpen] = useState(false);
 
   const [selectedTransfer, setSelectedTransfer] = useState<BankTransfer | null>(null);
+  const selectedTransferReceiptUrl = useReceiptUrl(
+    'transfer',
+    selectedTransfer?.clientUuid,
+    selectedTransfer?.hasReceipt,
+    selectedTransfer?.receiptDataUrl
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [zoomImageUrl, setZoomImageUrl] = useState<string | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -397,6 +404,7 @@ export default function BankTransfersView({
         const deletedRemote = await deleteRemoteBankTransfer(transfer.clientUuid);
         if (deletedRemote) {
           await db.bankTransfers.delete(transfer.clientUuid);
+          await deleteTransferReceipt(transfer.clientUuid);
         }
       }
       broadcastTransferChange();
@@ -874,21 +882,18 @@ export default function BankTransfersView({
                       }}
                       className="bg-white p-3.5 rounded-2xl border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
                     >
-                      {trf.hasReceipt && trf.receiptDataUrl ? (
-                        <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setZoomImageUrl(trf.receiptDataUrl || null);
+                      {trf.hasReceipt ? (
+                        <ReceiptThumbnail
+                          kind="transfer"
+                          clientUuid={trf.clientUuid}
+                          hasReceipt={trf.hasReceipt}
+                          inlineFallback={trf.receiptDataUrl}
+                          onZoom={(url) => {
+                            setZoomImageUrl(url);
                             setIsZoomed(false);
                           }}
                           className="w-11 h-11 rounded-xl overflow-hidden border border-indigo-200 flex-shrink-0 bg-slate-100"
-                        >
-                          <img
-                            src={trf.receiptDataUrl}
-                            alt="Screenshot"
-                            className="w-full h-full object-cover"
-                          />
-                        </div>
+                        />
                       ) : (
                         <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
                           <ArrowLeftRight className="w-4 h-4" />
@@ -1032,17 +1037,17 @@ export default function BankTransfersView({
                   </div>
                 </div>
 
-                {selectedTransfer.receiptDataUrl && (
+                {selectedTransfer.hasReceipt && selectedTransferReceiptUrl && (
                   <button
                     type="button"
                     onClick={() => {
-                      setZoomImageUrl(selectedTransfer.receiptDataUrl || null);
+                      setZoomImageUrl(selectedTransferReceiptUrl);
                       setIsZoomed(false);
                     }}
                     className="w-full rounded-2xl overflow-hidden border border-slate-200 relative group"
                   >
                     <img
-                      src={selectedTransfer.receiptDataUrl}
+                      src={selectedTransferReceiptUrl}
                       alt="Transfer Screenshot"
                       className="w-full max-h-56 object-contain bg-slate-50"
                     />

@@ -6,6 +6,7 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { useApp } from '@/context/AppContext';
 import { Expense } from '@/types';
 import { db } from '@/lib/db';
+import { getDateStringIST } from '@/lib/constants';
 import Header from '@/components/Header';
 import BottomNav, { AppTab } from '@/components/BottomNav';
 import RecentExpensesList from '@/components/RecentExpensesList';
@@ -76,6 +77,11 @@ export default function HomePage() {
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [manualInitialData, setManualInitialData] = useState<Partial<Expense> | null>(null);
+  // Load only the recent 90-day window into RAM by default (older rows stay indexed on disk in Dexie)
+  const [historyWindowDays, setHistoryWindowDays] = useState<number | 'all'>(90);
+
+  const windowStartDate =
+    historyWindowDays === 'all' ? null : getDateStringIST(-historyWindowDays);
 
   // If current active tab is owner-only but user is not owner/super_admin, safely fallback to entry tab
   React.useEffect(() => {
@@ -84,19 +90,58 @@ export default function HomePage() {
     }
   }, [isOwnerOrSuper, activeTab]);
 
-  // Live reactive query directly linked to Dexie IndexedDB (strictly active, non-voided expenses)
-  const liveExpenses = useLiveQuery(
+  // Indexed windowed live query directly linked to Dexie IndexedDB:
+  // Always keeps recent window + pending approvals + unsynced drafts in RAM without loading 100k historical rows.
+  const expenseWindow = useLiveQuery(
     async () => {
-      const activeExpenses = await db.expenses
-        .filter((e) => e.status !== 'voided')
-        .toArray();
-      return activeExpenses.sort(
+      if (!windowStartDate) {
+        const allActive = await db.expenses
+          .filter((e) => e.status !== 'voided')
+          .toArray();
+        allActive.sort(
+          (a, b) => new Date(b.deviceCreatedAt).getTime() - new Date(a.deviceCreatedAt).getTime()
+        );
+        return { items: allActive, olderCount: 0 };
+      }
+
+      const [recentRows, pendingApprovalRows, unsyncedRows, olderCount] = await Promise.all([
+        db.expenses.where('paymentDate').aboveOrEqual(windowStartDate).toArray(),
+        db.expenses.where('verificationStatus').equals('pending').toArray(),
+        db.expenses.where('syncStatus').anyOf('pending', 'syncing', 'failed').toArray(),
+        db.expenses.where('paymentDate').below(windowStartDate).count(),
+      ]);
+
+      const merged = new Map<string, Expense>();
+      for (const row of [...recentRows, ...pendingApprovalRows, ...unsyncedRows]) {
+        if (row.status !== 'voided') {
+          merged.set(row.clientUuid, row);
+        }
+      }
+
+      const items = Array.from(merged.values()).sort(
         (a, b) => new Date(b.deviceCreatedAt).getTime() - new Date(a.deviceCreatedAt).getTime()
       );
+      return { items, olderCount };
     },
-    [syncVersion],
-    []
+    [syncVersion, windowStartDate],
+    { items: [] as Expense[], olderCount: 0 }
   );
+
+  const handleLoadOlderExpenses = () => {
+    setHistoryWindowDays((prev) => (prev === 'all' ? 'all' : prev + 180));
+  };
+
+  const handleLoadAllExpenses = () => {
+    setHistoryWindowDays('all');
+  };
+
+  const handleEnsureDateRange = (startDate: string) => {
+    if (!windowStartDate || !startDate || startDate >= windowStartDate) return;
+    const diffMs = Date.now() - Date.parse(startDate);
+    if (Number.isNaN(diffMs)) return;
+    const neededDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24)) + 7;
+    setHistoryWindowDays((prev) => (prev === 'all' ? 'all' : Math.max(prev, neededDays)));
+  };
 
   // Completely isolated live queries for Bank Transfers & Saved Bank Accounts (never mixed with expenses)
   const liveBankTransfers = useLiveQuery(
@@ -125,7 +170,8 @@ export default function HomePage() {
     []
   );
 
-  const expenses = liveExpenses || [];
+  const expenses = expenseWindow?.items || [];
+  const olderExpensesCount = expenseWindow?.olderCount || 0;
   const pendingApprovalsCount = expenses.filter(
     (e) => e.verificationStatus === 'pending' && e.status !== 'voided'
   ).length;
@@ -266,7 +312,14 @@ export default function HomePage() {
             <h2 className="text-lg font-black text-slate-900 mb-3 px-1">
               {isHindi ? 'खर्च बहीखाता' : 'Expense Ledger'}
             </h2>
-            <LedgerView expenses={expenses} />
+            <LedgerView
+              expenses={expenses}
+              olderCount={olderExpensesCount}
+              windowStartDate={windowStartDate}
+              onLoadOlder={handleLoadOlderExpenses}
+              onLoadAll={handleLoadAllExpenses}
+              onEnsureDateRange={handleEnsureDateRange}
+            />
           </div>
         )}
 
@@ -276,7 +329,7 @@ export default function HomePage() {
             <h2 className="text-lg font-black text-slate-900 mb-3 px-1">
               {isHindi ? 'खर्च रिपोर्ट एवं आंकड़े' : 'Reports & Analytics'}
             </h2>
-            <DashboardView expenses={expenses} />
+            <DashboardView expenses={expenses} refreshKey={syncVersion} />
           </div>
         )}
 

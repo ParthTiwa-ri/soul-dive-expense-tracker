@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense } from '@/types';
 import { formatINR, getTodayIST } from '@/lib/constants';
@@ -30,8 +30,23 @@ import {
   TrendingDown,
 } from 'lucide-react';
 
+interface ServerReportSummary {
+  source: 'supabase';
+  truncated: boolean;
+  totalOutflowPaise: number;
+  totalCount: number;
+  thisMonthOutflowPaise: number;
+  todayOutflowPaise: number;
+  receiptCount: number;
+  dailyMap: Record<string, { totalPaise: number; count: number }>;
+  categoriesHi: { name: string; value: number }[];
+  categoriesEn: { name: string; value: number }[];
+  methods: { name: string; value: number }[];
+}
+
 interface DashboardViewProps {
   expenses: Expense[];
+  refreshKey?: number;
 }
 
 const COLORS = ['#0891b2', '#06b6d4', '#0d9488', '#14b8a6', '#f59e0b', '#ec4899', '#6366f1'];
@@ -104,43 +119,80 @@ function formatYAxis(val: number): string {
   return `₹${val}`;
 }
 
-export default function DashboardView({ expenses }: DashboardViewProps) {
-  const { language } = useApp();
+export default function DashboardView({ expenses, refreshKey = 0 }: DashboardViewProps) {
+  const { language, isOnline } = useApp();
   const isHindi = language === 'hi';
 
   const [dailyRange, setDailyRange] = useState<DailyRange>('7d');
   const [chartType, setChartType] = useState<'area' | 'bar'>('area');
+  const [serverSummary, setServerSummary] = useState<ServerReportSummary | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!isOnline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+      return;
+    }
+
+    fetch('/api/reports/summary')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data && data.source === 'supabase') {
+          setServerSummary(data);
+        }
+      })
+      .catch(() => {
+        // Offline / fallback seamlessly to local window summary
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, refreshKey]);
 
   const todayStr = getTodayIST();
   const currentMonthStr = todayStr.substring(0, 7); // YYYY-MM
 
-  // Metrics: active non-voided expenses
+  // Local fallback metrics (used when offline or while server summary loads)
   const activeExpenses = useMemo(() => expenses.filter((e) => e.status !== 'voided'), [expenses]);
 
+  const useServer = Boolean(serverSummary && !serverSummary.truncated);
+
+  const totalCount = useServer ? serverSummary!.totalCount : activeExpenses.length;
+
   const totalOutflow = useMemo(
-    () => activeExpenses.reduce((sum, e) => sum + e.amountPaise, 0),
-    [activeExpenses]
+    () =>
+      useServer
+        ? serverSummary!.totalOutflowPaise
+        : activeExpenses.reduce((sum, e) => sum + e.amountPaise, 0),
+    [useServer, serverSummary, activeExpenses]
   );
 
   const todayOutflow = useMemo(
     () =>
-      activeExpenses
-        .filter((e) => e.paymentDate === todayStr)
-        .reduce((sum, e) => sum + e.amountPaise, 0),
-    [activeExpenses, todayStr]
+      useServer
+        ? serverSummary!.todayOutflowPaise
+        : activeExpenses
+            .filter((e) => e.paymentDate === todayStr)
+            .reduce((sum, e) => sum + e.amountPaise, 0),
+    [useServer, serverSummary, activeExpenses, todayStr]
   );
 
   const thisMonthOutflow = useMemo(
     () =>
-      activeExpenses
-        .filter((e) => e.paymentDate.startsWith(currentMonthStr))
-        .reduce((sum, e) => sum + e.amountPaise, 0),
-    [activeExpenses, currentMonthStr]
+      useServer
+        ? serverSummary!.thisMonthOutflowPaise
+        : activeExpenses
+            .filter((e) => e.paymentDate.startsWith(currentMonthStr))
+            .reduce((sum, e) => sum + e.amountPaise, 0),
+    [useServer, serverSummary, activeExpenses, currentMonthStr]
   );
 
   const receiptCount = useMemo(
-    () => activeExpenses.filter((e) => e.hasReceipt).length,
-    [activeExpenses]
+    () =>
+      useServer
+        ? serverSummary!.receiptCount
+        : activeExpenses.filter((e) => e.hasReceipt).length,
+    [useServer, serverSummary, activeExpenses]
   );
 
   // Daily Expense Data Calculation
@@ -170,15 +222,19 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
       }
     }
 
-    // Pre-aggregate expenses by paymentDate
-    const dateMap: Record<string, { totalPaise: number; count: number }> = {};
-    activeExpenses.forEach((e) => {
-      if (!dateMap[e.paymentDate]) {
-        dateMap[e.paymentDate] = { totalPaise: 0, count: 0 };
-      }
-      dateMap[e.paymentDate].totalPaise += e.amountPaise;
-      dateMap[e.paymentDate].count += 1;
-    });
+    // Prefer server-computed daily totals so full history stays accurate even with windowed local RAM
+    const dateMap: Record<string, { totalPaise: number; count: number }> = useServer
+      ? serverSummary!.dailyMap
+      : {};
+    if (!useServer) {
+      activeExpenses.forEach((e) => {
+        if (!dateMap[e.paymentDate]) {
+          dateMap[e.paymentDate] = { totalPaise: 0, count: 0 };
+        }
+        dateMap[e.paymentDate].totalPaise += e.amountPaise;
+        dateMap[e.paymentDate].count += 1;
+      });
+    }
 
     return dates.map((dateStr) => {
       const entry = dateMap[dateStr] || { totalPaise: 0, count: 0 };
@@ -193,7 +249,7 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
         count: entry.count,
       };
     });
-  }, [activeExpenses, dailyRange, isHindi]);
+  }, [useServer, serverSummary, activeExpenses, dailyRange, isHindi]);
 
   // Period Stats for the Daily Expense Tracker
   const periodStats = useMemo(() => {
@@ -220,8 +276,11 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
     };
   }, [dailyData]);
 
-  // Category breakdown for chart
+  // Category breakdown for chart (server aggregate when online)
   const categoryData = useMemo(() => {
+    if (useServer) {
+      return isHindi ? serverSummary!.categoriesHi : serverSummary!.categoriesEn;
+    }
     const map: Record<string, number> = {};
     activeExpenses.forEach((e) => {
       const name = isHindi ? e.categoryNameHi || e.categoryName || 'अन्य' : e.categoryName || 'Other';
@@ -232,10 +291,13 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
       .map(([name, value]) => ({ name, value }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6); // Top 6
-  }, [activeExpenses, isHindi]);
+  }, [useServer, serverSummary, activeExpenses, isHindi]);
 
-  // Payment Method breakdown
+  // Payment Method breakdown (server aggregate when online)
   const methodData = useMemo(() => {
+    if (useServer) {
+      return serverSummary!.methods;
+    }
     const map: Record<string, number> = {};
     activeExpenses.forEach((e) => {
       const m = e.paymentMethod.toUpperCase();
@@ -243,7 +305,7 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
     });
 
     return Object.entries(map).map(([name, value]) => ({ name, value }));
-  }, [activeExpenses]);
+  }, [useServer, serverSummary, activeExpenses]);
 
   // Custom Daily Chart Tooltip
   const CustomDailyTooltip = ({ active, payload }: any) => {
@@ -284,7 +346,7 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
           </div>
           <span className="text-xl font-black text-slate-900">{formatINR(totalOutflow)}</span>
           <span className="block text-[11px] text-slate-400 mt-0.5">
-            {activeExpenses.length} {isHindi ? 'कुल लेनदेन' : 'transactions'}
+            {totalCount} {isHindi ? 'कुल लेनदेन' : 'transactions'}
           </span>
         </div>
 
@@ -319,11 +381,11 @@ export default function DashboardView({ expenses }: DashboardViewProps) {
             <span>{isHindi ? 'बिल संलग्न' : 'Receipts'}</span>
           </div>
           <span className="text-xl font-black text-cyan-900">
-            {receiptCount} / {activeExpenses.length}
+            {receiptCount} / {totalCount}
           </span>
           <span className="block text-[11px] text-slate-400 mt-0.5">
-            {activeExpenses.length > 0
-              ? `${Math.round((receiptCount / activeExpenses.length) * 100)}% बिल उपलब्ध`
+            {totalCount > 0
+              ? `${Math.round((receiptCount / totalCount) * 100)}% बिल उपलब्ध`
               : '0%'}
           </span>
         </div>

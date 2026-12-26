@@ -4,10 +4,11 @@ import React, { useState } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense } from '@/types';
 import { formatINR, formatDateIST, formatDateTimeIST } from '@/lib/constants';
-import { db } from '@/lib/db';
+import { db, saveExpenseReceipt, deleteExpenseReceipt } from '@/lib/db';
 import { CheckCircle2, Clock, AlertTriangle, Receipt, ChevronRight, X, Image as ImageIcon, Camera, Trash2, Check, Edit3, Lock, ZoomIn, ZoomOut } from 'lucide-react';
 import { compressImage, deleteRemoteExpense, broadcastExpenseChange } from '@/lib/syncEngine';
 import EditExpenseModal from '@/components/EditExpenseModal';
+import { ReceiptThumbnail, useReceiptUrl } from '@/components/ReceiptThumbnail';
 
 interface RecentExpensesListProps {
   expenses: Expense[];
@@ -21,6 +22,12 @@ export default function RecentExpensesList({ expenses, onRefresh }: RecentExpens
   const isSuperAdmin = currentUser.role === 'super_admin';
 
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
+  const selectedReceiptUrl = useReceiptUrl(
+    'expense',
+    selectedExpense?.clientUuid,
+    selectedExpense?.hasReceipt,
+    selectedExpense?.receiptDataUrl
+  );
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [isAttachingReceipt, setIsAttachingReceipt] = useState(false);
   const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
@@ -34,11 +41,10 @@ export default function RecentExpensesList({ expenses, onRefresh }: RecentExpens
 
     try {
       setIsAttachingReceipt(true);
-      const { blob, dataUrl } = await compressImage(file);
+      const { dataUrl } = await compressImage(file);
+      await saveExpenseReceipt(selectedExpense.clientUuid, dataUrl);
       await db.expenses.update(selectedExpense.clientUuid, {
         hasReceipt: true,
-        receiptDataUrl: dataUrl,
-        receiptBlob: blob,
         syncStatus: selectedExpense.syncStatus === 'synced' ? 'pending' : selectedExpense.syncStatus,
       });
 
@@ -84,6 +90,7 @@ export default function RecentExpensesList({ expenses, onRefresh }: RecentExpens
     try {
       if (typeof window !== 'undefined' && navigator.onLine) {
         await db.expenses.delete(clientUuid);
+        await deleteExpenseReceipt(clientUuid);
         await deleteRemoteExpense(clientUuid);
       } else {
         // Offline tombstone: disappears immediately from UI, deletes on server when back online
@@ -134,23 +141,20 @@ export default function RecentExpensesList({ expenses, onRefresh }: RecentExpens
                 : 'border-slate-200/90 hover:border-cyan-300'
             }`}
           >
-            {/* Bill Photo Mini Thumbnail */}
-            {expense.hasReceipt && expense.receiptDataUrl ? (
-              <div
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setZoomReceiptUrl(expense.receiptDataUrl || null);
+            {/* Bill Photo Mini Thumbnail (lazy-loaded from dedicated album store) */}
+            {expense.hasReceipt ? (
+              <ReceiptThumbnail
+                kind="expense"
+                clientUuid={expense.clientUuid}
+                hasReceipt={expense.hasReceipt}
+                inlineFallback={expense.receiptDataUrl}
+                onZoom={(url) => {
+                  setZoomReceiptUrl(url);
                   setIsZoomed(false);
                 }}
                 className="w-11 h-11 sm:w-12 sm:h-12 rounded-xl overflow-hidden border border-cyan-200 flex-shrink-0 cursor-pointer shadow-xs hover:scale-105 transition-transform bg-slate-100"
                 title={isHindi ? 'बिल फोटो बड़ा देखें' : 'Tap to zoom bill'}
-              >
-                <img
-                  src={expense.receiptDataUrl}
-                  alt="Receipt"
-                  className="w-full h-full object-cover"
-                />
-              </div>
+              />
             ) : null}
 
             {/* Left: Purpose, Vendor, Date & Sync Badge */}
@@ -325,17 +329,17 @@ export default function RecentExpensesList({ expenses, onRefresh }: RecentExpens
                   {isHindi ? 'बिल की प्रति (Receipt Photo):' : 'Bill Receipt:'}
                 </span>
 
-                {selectedExpense.receiptDataUrl ? (
+                {selectedReceiptUrl ? (
                   <div
                     onClick={() => {
-                      setZoomReceiptUrl(selectedExpense.receiptDataUrl || null);
+                      setZoomReceiptUrl(selectedReceiptUrl);
                       setIsZoomed(false);
                     }}
                     className="group relative rounded-2xl overflow-hidden border border-slate-200 shadow-sm max-h-56 flex items-center justify-center bg-slate-100 cursor-pointer hover:border-cyan-400 transition-colors"
                     title={isHindi ? 'बड़ा देखने के लिए क्लिक करें' : 'Click to zoom'}
                   >
                     <img
-                      src={selectedExpense.receiptDataUrl}
+                      src={selectedReceiptUrl}
                       alt="Bill receipt"
                       className="w-full h-full object-contain"
                     />

@@ -4,10 +4,10 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useApp } from '@/context/AppContext';
 import { BankAccount, BankTransfer, BankTransferMode } from '@/types';
-import { db } from '@/lib/db';
+import { db, getTransferReceipt, saveTransferReceipt, deleteTransferReceipt } from '@/lib/db';
 import { getTodayIST } from '@/lib/constants';
 import { compressImage } from '@/lib/syncEngine';
-import { broadcastTransferChange } from '@/lib/transferSyncEngine';
+import { broadcastTransferChange, fetchTransferReceipt } from '@/lib/transferSyncEngine';
 import {
   DEFAULT_SOURCE_ACCOUNT_NAME,
   formatBankAccountLabel,
@@ -54,6 +54,7 @@ export default function BankTransferModal({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
     if (!isOpen) return;
     setError(null);
     if (editingTransfer) {
@@ -64,6 +65,23 @@ export default function BankTransferModal({
       setReferenceNo(editingTransfer.referenceNo || '');
       setNotes(editingTransfer.notes || '');
       setReceiptPreview(editingTransfer.receiptDataUrl || null);
+
+      if (editingTransfer.hasReceipt && !editingTransfer.receiptDataUrl) {
+        getTransferReceipt(editingTransfer.clientUuid).then(async (localUrl) => {
+          if (cancelled) return;
+          if (localUrl) {
+            setReceiptPreview(localUrl);
+            return;
+          }
+          if (typeof navigator !== 'undefined' && navigator.onLine) {
+            const remoteUrl = await fetchTransferReceipt(editingTransfer.clientUuid);
+            if (!cancelled && remoteUrl) {
+              await saveTransferReceipt(editingTransfer.clientUuid, remoteUrl);
+              setReceiptPreview(remoteUrl);
+            }
+          }
+        });
+      }
     } else {
       setAmountRupees('');
       setTransferMode('bank_transfer');
@@ -73,6 +91,9 @@ export default function BankTransferModal({
       setNotes('');
       setReceiptPreview(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen, editingTransfer]);
 
   // Keep options inclusive of historical names even if a saved account was later deleted
@@ -140,6 +161,11 @@ export default function BankTransferModal({
     try {
 
       if (editingTransfer) {
+        if (receiptPreview) {
+          await saveTransferReceipt(editingTransfer.clientUuid, receiptPreview);
+        } else {
+          await deleteTransferReceipt(editingTransfer.clientUuid);
+        }
         await db.bankTransfers.update(editingTransfer.clientUuid, {
           amountPaise: validation.amountPaise,
           transferMode,
@@ -151,13 +177,16 @@ export default function BankTransferModal({
           referenceNo: referenceNo.trim() || undefined,
           notes: notes.trim() || undefined,
           hasReceipt: Boolean(receiptPreview),
-          receiptDataUrl: receiptPreview || undefined,
           syncStatus: 'pending',
         });
         showToast(isHindi ? '✓ ट्रांसफर अपडेट हो गया' : '✓ Transfer updated');
       } else {
+        const clientUuid = crypto.randomUUID();
+        if (receiptPreview) {
+          await saveTransferReceipt(clientUuid, receiptPreview);
+        }
         const newTransfer: BankTransfer = {
-          clientUuid: crypto.randomUUID(),
+          clientUuid,
           amountPaise: validation.amountPaise,
           currency: 'INR',
           transferMode,
@@ -179,7 +208,6 @@ export default function BankTransferModal({
           deviceCreatedAt: new Date().toISOString(),
           syncStatus: 'pending',
           hasReceipt: Boolean(receiptPreview),
-          receiptDataUrl: receiptPreview || undefined,
         };
         await db.bankTransfers.add(newTransfer);
         showToast(isHindi ? '✓ बैंक ट्रांसफर दर्ज हो गया' : '✓ Bank transfer recorded');

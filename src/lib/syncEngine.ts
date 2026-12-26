@@ -1,4 +1,4 @@
-import { db } from './db';
+import { db, saveExpenseReceipt, getExpenseReceipt, deleteExpenseReceipt } from './db';
 import { Expense } from '@/types';
 import { supabase } from './supabase';
 import { DEFAULT_CATEGORIES, getTodayIST } from './constants';
@@ -219,7 +219,6 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
     const remoteClientUuids = new Set<string>(
       remoteRecords.map((r: any) => r.clientUuid || r.client_uuid).filter(Boolean)
     );
-    const receiptsToFetch = new Set<string>();
 
     // 1. Process inserts & updates from remote
     for (const r of remoteRecords) {
@@ -228,8 +227,13 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
 
       const remoteStatus = r.status;
       if (remoteStatus === 'voided') {
-        // If deleted/voided on remote, remove locally as well
-        await db.expenses.delete(clientUuid);
+        // Soft-delete tombstone from server: remove locally if present
+        const exists = await db.expenses.get(clientUuid);
+        if (exists) {
+          await db.expenses.delete(clientUuid);
+          pulledCount++;
+        }
+        await deleteExpenseReceipt(clientUuid);
         continue;
       }
 
@@ -280,12 +284,11 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
           serverCreatedAt: r.serverCreatedAt || r.created_at,
           syncStatus: 'synced',
           hasReceipt,
-          receiptDataUrl: remoteReceiptUrl || undefined,
         };
 
         await db.expenses.add(newExpense);
-        if (hasReceipt && !remoteReceiptUrl) {
-          receiptsToFetch.add(clientUuid);
+        if (hasReceipt && remoteReceiptUrl) {
+          await saveExpenseReceipt(clientUuid, remoteReceiptUrl);
         }
         pulledCount++;
       } else if (existing.syncStatus === 'synced') {
@@ -298,13 +301,6 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
         const remotePaymentMethod = r.paymentMethod || r.payment_method;
         const remotePaymentDate = r.paymentDate || r.payment_date;
         const nextHasReceipt = remoteHasReceipt !== undefined ? remoteHasReceipt : existing.hasReceipt;
-        // Preserve locally cached receipt photo when lightweight list omits receipt_data_url
-        const nextReceiptDataUrl =
-          remoteHasReceipt === false
-            ? undefined
-            : remoteReceiptUrl !== undefined
-            ? remoteReceiptUrl || undefined
-            : existing.receiptDataUrl;
 
         // Check if remote has updates across ANY field
         const hasChanged =
@@ -317,7 +313,6 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
           (remotePaymentMethod && remotePaymentMethod !== existing.paymentMethod) ||
           (remotePaymentDate && remotePaymentDate !== existing.paymentDate) ||
           (remoteHasReceipt !== undefined && remoteHasReceipt !== existing.hasReceipt) ||
-          (nextReceiptDataUrl !== existing.receiptDataUrl) ||
           (r.notes !== undefined && r.notes !== existing.notes);
 
         if (hasChanged) {
@@ -341,63 +336,43 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
             verifiedByName: r.verifiedByName || r.verified_by_name || existing.verifiedByName,
             verifiedAt: r.verifiedAt || r.verified_at || existing.verifiedAt,
             hasReceipt: nextHasReceipt,
-            receiptDataUrl: nextReceiptDataUrl,
+            receiptDataUrl: undefined,
           });
           pulledCount++;
         }
 
-        if (nextHasReceipt && !nextReceiptDataUrl) {
-          receiptsToFetch.add(clientUuid);
+        if (remoteHasReceipt === false) {
+          await deleteExpenseReceipt(clientUuid);
+        } else if (remoteReceiptUrl) {
+          await saveExpenseReceipt(clientUuid, remoteReceiptUrl);
         }
       }
     }
 
-    // 2. Reconcile Deletions using lightweight activeUuids (works in both delta and full modes)
-    // Unsynced offline drafts ('pending', 'syncing', or 'failed') are strictly preserved.
+    // 2. Reconcile deletions & advance delta cursor.
+    //    - In tombstone delta mode (`data.tombstones === true`), deletions arrive directly as `status = 'voided'`
+    //      rows above — no full `activeUuids` scan needed (stays O(changed rows) even at 100k+ rows).
+    //    - In full pull mode (`data.delta === false`), reconcile against `activeUuids` ONLY if `!data.truncated`.
     if (data.source === 'supabase') {
-      const activeSet = new Set<string>(
-        Array.isArray(data.activeUuids) ? data.activeUuids.filter(Boolean) : Array.from(remoteClientUuids)
-      );
-      const localSyncedExpenses = await db.expenses
-        .filter((e) => e.syncStatus === 'synced')
-        .toArray();
+      if (data.truncated === true) {
+        console.warn('Expenses sync response truncated; skipping deletion reconciliation and cursor advance.');
+      } else {
+        if (!data.tombstones && Array.isArray(data.activeUuids)) {
+          const activeSet = new Set<string>(data.activeUuids.filter(Boolean));
+          const localSyncedExpenses = await db.expenses
+            .filter((e) => e.syncStatus === 'synced')
+            .toArray();
 
-      for (const localExp of localSyncedExpenses) {
-        if (!activeSet.has(localExp.clientUuid)) {
-          await db.expenses.delete(localExp.clientUuid);
-          pulledCount++;
+          for (const localExp of localSyncedExpenses) {
+            if (!activeSet.has(localExp.clientUuid)) {
+              await db.expenses.delete(localExp.clientUuid);
+              await deleteExpenseReceipt(localExp.clientUuid);
+              pulledCount++;
+            }
+          }
         }
-      }
 
-      // Safety net: if a delta pull detects any active UUID missing locally, run one full lightweight pull
-      if (data.delta === true && Array.isArray(data.activeUuids) && !options?.full) {
-        const localKeys = new Set(await db.expenses.toCollection().primaryKeys());
-        const hasMissingActive = data.activeUuids.some((uuid: string) => uuid && !localKeys.has(uuid));
-        if (hasMissingActive) {
-          return pulledCount + (await pullRemoteExpenses({ full: true }));
-        }
-      }
-
-      saveLastPullTime(EXPENSES_LAST_PULL_KEY, data.serverTime);
-    }
-
-    // 3. Self-heal any synced expenses whose receipt photo has not yet been cached on this device
-    const localMissingReceipts = await db.expenses
-      .filter((e) => e.syncStatus === 'synced' && e.hasReceipt && !e.receiptDataUrl)
-      .toArray();
-    for (const item of localMissingReceipts) {
-      receiptsToFetch.add(item.clientUuid);
-    }
-
-    for (const uuid of receiptsToFetch) {
-      if (confirmedMissingExpenseReceipts.has(uuid)) continue;
-      const receiptUrl = await fetchExpenseReceipt(uuid);
-      if (receiptUrl) {
-        const latest = await db.expenses.get(uuid);
-        if (latest && latest.syncStatus === 'synced' && latest.hasReceipt) {
-          await db.expenses.update(uuid, { receiptDataUrl: receiptUrl });
-          pulledCount++;
-        }
+        saveLastPullTime(EXPENSES_LAST_PULL_KEY, data.serverTime);
       }
     }
 
@@ -424,6 +399,11 @@ async function runExpenseSyncPass(options?: { full?: boolean }): Promise<{ synce
         syncStatus: 'syncing',
         lastSyncAttemptAt: new Date().toISOString(),
       });
+
+      // Read receipt from dedicated album store (fallback to legacy inline property if any)
+      const receiptDataUrl = record.hasReceipt
+        ? (await getExpenseReceipt(record.clientUuid)) || record.receiptDataUrl
+        : undefined;
 
       // Prepare payload (excluding heavy local blob)
       const payload = {
@@ -454,7 +434,7 @@ async function runExpenseSyncPass(options?: { full?: boolean }): Promise<{ synce
         verifiedAt: record.verifiedAt,
         deviceCreatedAt: record.deviceCreatedAt,
         hasReceipt: record.hasReceipt,
-        receiptDataUrl: record.receiptDataUrl, // omitted from JSON when undefined
+        receiptDataUrl, // omitted from JSON when undefined
       };
 
       // Call our Next.js API sync endpoint
@@ -470,13 +450,14 @@ async function runExpenseSyncPass(options?: { full?: boolean }): Promise<{ synce
 
       const result = await response.json();
 
-      if (record.hasReceipt && record.receiptDataUrl) {
+      if (record.hasReceipt && receiptDataUrl) {
         confirmedMissingExpenseReceipts.delete(record.clientUuid);
       }
 
       if (record.status === 'voided') {
         // Once server acknowledges deletion/void, remove completely from local Dexie database
         await db.expenses.delete(record.clientUuid);
+        await deleteExpenseReceipt(record.clientUuid);
         broadcastExpenseDelete(record.clientUuid);
       } else {
         // Only mark synced if the user did not make a newer edit while this upload was in flight
@@ -580,6 +561,7 @@ export async function applyRemoteRealtimeEvent(
 
   if (eventType === 'DELETE' || row.status === 'voided') {
     await db.expenses.delete(clientUuid);
+    await deleteExpenseReceipt(clientUuid);
     return;
   }
 
@@ -620,16 +602,16 @@ export async function applyRemoteRealtimeEvent(
       serverCreatedAt: row.created_at || row.serverCreatedAt,
       syncStatus: 'synced',
       hasReceipt: Boolean(row.has_receipt || row.hasReceipt),
-      receiptDataUrl: row.receipt_data_url || row.receiptDataUrl,
     };
     await db.expenses.put(newExpense);
+    const rtReceiptUrl = row.receipt_data_url || row.receiptDataUrl;
+    if (newExpense.hasReceipt && rtReceiptUrl) {
+      await saveExpenseReceipt(clientUuid, rtReceiptUrl);
+    }
   } else {
     // Only update if existing is already synced to prevent overwriting pending local offline changes
     if (existing.syncStatus === 'synced') {
       const nextHasReceipt = row.has_receipt !== undefined ? Boolean(row.has_receipt) : existing.hasReceipt;
-      const nextReceiptUrl = nextHasReceipt
-        ? (row.receipt_data_url || row.receiptDataUrl || existing.receiptDataUrl)
-        : undefined;
       await db.expenses.update(clientUuid, {
         amountPaise: Number(row.amount_paise || row.amountPaise) || existing.amountPaise,
         description: row.description || existing.description,
@@ -654,8 +636,14 @@ export async function applyRemoteRealtimeEvent(
         verifiedByName: row.verified_by_name || row.verifiedByName || existing.verifiedByName,
         verifiedAt: row.verified_at || row.verifiedAt || existing.verifiedAt,
         hasReceipt: nextHasReceipt,
-        receiptDataUrl: nextReceiptUrl,
+        receiptDataUrl: undefined,
       });
+      const rtReceiptUrl = row.receipt_data_url || row.receiptDataUrl;
+      if (!nextHasReceipt) {
+        await deleteExpenseReceipt(clientUuid);
+      } else if (rtReceiptUrl) {
+        await saveExpenseReceipt(clientUuid, rtReceiptUrl);
+      }
     }
   }
 }

@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense, PaymentMethod, Category, ProjectPhase } from '@/types';
-import { db } from '@/lib/db';
+import { db, saveExpenseReceipt } from '@/lib/db';
 import { PAYMENT_METHODS, getTodayIST } from '@/lib/constants';
 import { compressImage } from '@/lib/syncEngine';
 import { X, Check, Camera, ChevronDown, ChevronUp, Image as ImageIcon, Sparkles } from 'lucide-react';
@@ -147,11 +147,14 @@ export default function QuickExpenseModal({
         deviceCreatedAt: new Date().toISOString(),
         syncStatus: 'pending',
         hasReceipt: Boolean(receiptPreview),
-        receiptDataUrl: receiptPreview || undefined,
-        receiptBlob: receiptBlob || undefined,
       };
 
-      // 1. Immediate offline local save
+      // 1. Save receipt photo into dedicated album store first (keeps db.expenses text-only)
+      if (receiptPreview) {
+        await saveExpenseReceipt(clientUuid, receiptPreview);
+      }
+
+      // 2. Immediate offline local save
       await db.expenses.add(newExpense);
 
       // 2. Confetti celebration

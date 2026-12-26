@@ -4,11 +4,51 @@ import React, { useState, useMemo } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense } from '@/types';
 import { formatINR, formatDateIST } from '@/lib/constants';
-import { db } from '@/lib/db';
+import { db, deleteExpenseReceipt } from '@/lib/db';
 import { ShieldCheck, CheckCircle2, Receipt, Check, Edit3, Trash2, ZoomIn, ZoomOut, X } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import EditExpenseModal from '@/components/EditExpenseModal';
 import { deleteRemoteExpense, broadcastExpenseChange } from '@/lib/syncEngine';
+import { ReceiptThumbnail, useReceiptUrl } from '@/components/ReceiptThumbnail';
+
+function ApprovalReceiptRow({
+  expense,
+  isHindi,
+  onOpen,
+}: {
+  expense: Expense;
+  isHindi: boolean;
+  onOpen: (url: string) => void;
+}) {
+  const receiptUrl = useReceiptUrl(
+    'expense',
+    expense.clientUuid,
+    expense.hasReceipt,
+    expense.receiptDataUrl
+  );
+  if (!expense.hasReceipt || !receiptUrl) return null;
+  return (
+    <div className="flex items-center gap-3">
+      <ReceiptThumbnail
+        kind="expense"
+        clientUuid={expense.clientUuid}
+        hasReceipt={expense.hasReceipt}
+        inlineFallback={receiptUrl}
+        onZoom={onOpen}
+        className="w-12 h-12 rounded-xl overflow-hidden border border-cyan-200 flex-shrink-0 cursor-pointer shadow-xs hover:scale-105 transition-transform bg-slate-100"
+        title={isHindi ? 'बिल फोटो बड़ा देखें' : 'Tap to zoom bill'}
+      />
+      <button
+        type="button"
+        onClick={() => onOpen(receiptUrl)}
+        className="flex items-center gap-1.5 px-3 py-2 bg-cyan-50 border border-cyan-200 rounded-xl text-cyan-800 text-xs font-bold hover:bg-cyan-100 transition-colors"
+      >
+        <Receipt className="w-4 h-4 text-cyan-600" />
+        <span>{isHindi ? 'बिल की फोटो देखें' : 'View Bill Receipt'}</span>
+      </button>
+    </div>
+  );
+}
 
 interface ApprovalViewProps {
   expenses: Expense[];
@@ -129,6 +169,7 @@ export default function ApprovalView({ expenses }: ApprovalViewProps) {
     try {
       if (typeof window !== 'undefined' && navigator.onLine) {
         await db.expenses.delete(clientUuid);
+        await deleteExpenseReceipt(clientUuid);
         await deleteRemoteExpense(clientUuid);
       } else {
         await db.expenses.update(clientUuid, {
@@ -248,35 +289,16 @@ export default function ApprovalView({ expenses }: ApprovalViewProps) {
                   </span>
                 </div>
 
-                {/* Receipt Preview Thumbnail if present */}
-                {expense.hasReceipt && expense.receiptDataUrl && (
-                  <div className="flex items-center gap-3">
-                    <div
-                      onClick={() => {
-                        setSelectedReceiptUrl(expense.receiptDataUrl || null);
-                        setIsZoomed(false);
-                      }}
-                      className="w-12 h-12 rounded-xl overflow-hidden border border-cyan-200 flex-shrink-0 cursor-pointer shadow-xs hover:scale-105 transition-transform bg-slate-100"
-                      title={isHindi ? 'बिल फोटो बड़ा देखें' : 'Tap to zoom bill'}
-                    >
-                      <img
-                        src={expense.receiptDataUrl}
-                        alt="Receipt"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedReceiptUrl(expense.receiptDataUrl || null);
-                        setIsZoomed(false);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-2 bg-cyan-50 border border-cyan-200 rounded-xl text-cyan-800 text-xs font-bold hover:bg-cyan-100 transition-colors"
-                    >
-                      <Receipt className="w-4 h-4 text-cyan-600" />
-                      <span>{isHindi ? 'बिल की फोटो देखें' : 'View Bill Receipt'}</span>
-                    </button>
-                  </div>
+                {/* Receipt Preview Thumbnail if present (lazy-loaded from album store) */}
+                {expense.hasReceipt && (
+                  <ApprovalReceiptRow
+                    expense={expense}
+                    isHindi={isHindi}
+                    onOpen={(url) => {
+                      setSelectedReceiptUrl(url);
+                      setIsZoomed(false);
+                    }}
+                  />
                 )}
 
                 {/* Bottom Row: Verification & Correction Actions */}

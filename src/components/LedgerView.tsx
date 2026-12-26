@@ -4,7 +4,8 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense, Category } from '@/types';
 import { formatINR, formatDateIST, formatDateTimeIST, DEFAULT_CATEGORIES, getDateStringIST, getTodayIST } from '@/lib/constants';
-import { db } from '@/lib/db';
+import { db, deleteExpenseReceipt } from '@/lib/db';
+import { ReceiptThumbnail, useReceiptUrl } from '@/components/ReceiptThumbnail';
 import {
   Search,
   SlidersHorizontal,
@@ -32,11 +33,23 @@ import { deleteRemoteExpense, broadcastExpenseChange } from '@/lib/syncEngine';
 
 interface LedgerViewProps {
   expenses: Expense[];
+  olderCount?: number;
+  windowStartDate?: string | null;
+  onLoadOlder?: () => void;
+  onLoadAll?: () => void;
+  onEnsureDateRange?: (startDate: string) => void;
 }
 
 type DatePreset = 'all' | 'today' | 'this_month' | 'custom';
 
-export default function LedgerView({ expenses }: LedgerViewProps) {
+export default function LedgerView({
+  expenses,
+  olderCount = 0,
+  windowStartDate = null,
+  onLoadOlder,
+  onLoadAll,
+  onEnsureDateRange,
+}: LedgerViewProps) {
   const { language, currentUser, triggerSync, showToast } = useApp();
   const isHindi = language === 'hi';
   const isOwner = currentUser.role === 'owner' || currentUser.role === 'super_admin';
@@ -62,6 +75,12 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
 
   // Selected expense for detail popup
   const [selectedExpense, setSelectedExpense] = useState<Expense | null>(null);
+  const selectedExpenseReceiptUrl = useReceiptUrl(
+    'expense',
+    selectedExpense?.clientUuid,
+    selectedExpense?.hasReceipt,
+    selectedExpense?.receiptDataUrl
+  );
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [zoomReceiptUrl, setZoomReceiptUrl] = useState<string | null>(null);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -69,6 +88,12 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
   React.useEffect(() => {
     setVisibleCount(50);
   }, [searchQuery, selectedSubmitter, datePreset, customStartDate, customEndDate, selectedMethod, selectedCategory, onlyReceipts, sortBy]);
+
+  React.useEffect(() => {
+    if (datePreset === 'custom' && customStartDate && onEnsureDateRange) {
+      onEnsureDateRange(customStartDate);
+    }
+  }, [datePreset, customStartDate, onEnsureDateRange]);
 
   // Categories list
   const [categories, setCategories] = useState<Category[]>(DEFAULT_CATEGORIES);
@@ -291,6 +316,7 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
     try {
       if (typeof window !== 'undefined' && navigator.onLine) {
         await db.expenses.delete(clientUuid);
+        await deleteExpenseReceipt(clientUuid);
         await deleteRemoteExpense(clientUuid);
       } else {
         await db.expenses.update(clientUuid, {
@@ -316,8 +342,36 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
     return dateStr;
   };
 
-  // Export to CSV
+  // Export to CSV: uses server-side export endpoint when online and older rows are outside the RAM window
   const handleExportCSV = () => {
+    const needsServerExport =
+      olderCount > 0 &&
+      typeof window !== 'undefined' &&
+      navigator.onLine &&
+      (datePreset === 'all' || (datePreset === 'custom' && windowStartDate && customStartDate < windowStartDate));
+
+    if (needsServerExport) {
+      const params = new URLSearchParams();
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (selectedSubmitter !== 'all') params.set('submitter', selectedSubmitter);
+      if (datePreset === 'custom') {
+        if (customStartDate) params.set('startDate', customStartDate);
+        if (customEndDate) params.set('endDate', customEndDate);
+      }
+      if (selectedMethod !== 'all') params.set('method', selectedMethod);
+      if (selectedCategory !== 'all') params.set('category', selectedCategory);
+      if (onlyReceipts) params.set('onlyReceipts', '1');
+      params.set('sortBy', sortBy);
+
+      const link = document.createElement('a');
+      link.setAttribute('href', `/api/export/expenses?${params.toString()}`);
+      link.setAttribute('download', `SoulDive_Expenses_${getTodayIST()}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
     if (filteredExpenses.length === 0) {
       alert(isHindi ? 'निर्यात करने के लिए कोई रिकॉर्ड नहीं है।' : 'No records to export.');
       return;
@@ -861,34 +915,26 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
                         onClick={() => setSelectedExpense(item)}
                         className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 shadow-sm hover:border-cyan-400 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
                       >
-                        {/* Bill Photo Mini Thumbnail */}
-                        {item.hasReceipt && item.receiptDataUrl ? (
-                          <div
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setZoomReceiptUrl(item.receiptDataUrl || null);
+                        {/* Bill Photo Mini Thumbnail (lazy-loaded from dedicated album store) */}
+                        {item.hasReceipt ? (
+                          <ReceiptThumbnail
+                            kind="expense"
+                            clientUuid={item.clientUuid}
+                            hasReceipt={item.hasReceipt}
+                            inlineFallback={item.receiptDataUrl}
+                            onZoom={(url) => {
+                              setZoomReceiptUrl(url);
                               setIsZoomed(false);
                             }}
                             className="w-11 h-11 rounded-xl overflow-hidden border border-cyan-200 flex-shrink-0 cursor-pointer shadow-xs hover:scale-105 transition-transform bg-slate-100"
                             title={isHindi ? 'बिल फोटो बड़ा देखें' : 'Tap to zoom bill'}
-                          >
-                            <img
-                              src={item.receiptDataUrl}
-                              alt="Receipt"
-                              className="w-full h-full object-cover"
-                            />
-                          </div>
+                          />
                         ) : null}
 
                         {/* Left: Description, Date, Vendor, Category */}
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-1.5">
                             <span className="font-extrabold text-sm text-slate-900 truncate">{item.description}</span>
-                            {item.hasReceipt && !item.receiptDataUrl && (
-                              <span className="p-1 rounded bg-cyan-100 text-cyan-800" title="Bill Receipt Attached">
-                                <Receipt className="w-3 h-3" />
-                              </span>
-                            )}
                           </div>
 
                           <p className="text-xs text-slate-500 mt-1 truncate">
@@ -976,6 +1022,33 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
                     className="py-2.5 px-3.5 bg-slate-200 hover:bg-slate-300 rounded-xl text-xs font-bold text-slate-700 transition-all active:scale-95"
                   >
                     {isHindi ? `सभी (${filteredExpenses.length}) देखें` : `Show All (${filteredExpenses.length})`}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Expand Dexie History Window for Older Archived Records */}
+            {olderCount > 0 && onLoadOlder && onLoadAll && (
+              <div className="text-center space-y-2.5 bg-cyan-50/70 border border-cyan-200 rounded-2xl p-4">
+                <p className="text-xs text-cyan-900 font-semibold">
+                  {isHindi
+                    ? `${olderCount} पुराने खर्च फोन मेमोरी में सुरक्षित हैं (अभी लोड नहीं)`
+                    : `${olderCount} older entries stored on device (not loaded yet)`}
+                </p>
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onLoadOlder}
+                    className="py-2 px-4 bg-white border border-cyan-400 hover:bg-cyan-50 rounded-xl text-xs font-bold text-cyan-900 shadow-sm transition-all active:scale-95"
+                  >
+                    {isHindi ? 'पिछले 6 महीने और लोड करें' : 'Load +6 Months'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onLoadAll}
+                    className="py-2 px-3.5 bg-cyan-800 hover:bg-cyan-700 rounded-xl text-xs font-bold text-white transition-all active:scale-95"
+                  >
+                    {isHindi ? `सभी (${olderCount}) लोड करें` : `Load All Older`}
                   </button>
                 </div>
               </div>
@@ -1290,21 +1363,21 @@ export default function LedgerView({ expenses }: LedgerViewProps) {
                 </div>
               </div>
 
-              {selectedExpense.hasReceipt && selectedExpense.receiptDataUrl && (
+              {selectedExpense.hasReceipt && selectedExpenseReceiptUrl && (
                 <div>
                   <span className="text-xs font-bold text-slate-600 block mb-2">
                     {isHindi ? 'बिल की प्रति:' : 'Bill Receipt:'}
                   </span>
                   <div
                     onClick={() => {
-                      setZoomReceiptUrl(selectedExpense.receiptDataUrl || null);
+                      setZoomReceiptUrl(selectedExpenseReceiptUrl);
                       setIsZoomed(false);
                     }}
                     className="group relative rounded-2xl overflow-hidden border border-slate-200 max-h-52 flex items-center justify-center bg-slate-100 cursor-pointer hover:border-cyan-400 transition-colors"
                     title={isHindi ? 'बड़ा देखने के लिए क्लिक करें' : 'Click to zoom'}
                   >
                     <img
-                      src={selectedExpense.receiptDataUrl}
+                      src={selectedExpenseReceiptUrl}
                       alt="Bill receipt"
                       className="w-full h-full object-contain"
                     />

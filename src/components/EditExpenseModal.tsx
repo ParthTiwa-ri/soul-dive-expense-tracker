@@ -3,9 +3,9 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '@/context/AppContext';
 import { Expense, PaymentMethod, Category, ProjectPhase } from '@/types';
-import { db } from '@/lib/db';
+import { db, getExpenseReceipt, saveExpenseReceipt, deleteExpenseReceipt } from '@/lib/db';
 import { PAYMENT_METHODS, DEFAULT_CATEGORIES, DEFAULT_PHASES, DEFAULT_PROFILES, getTodayIST } from '@/lib/constants';
-import { compressImage, broadcastExpenseChange } from '@/lib/syncEngine';
+import { compressImage, broadcastExpenseChange, fetchExpenseReceipt } from '@/lib/syncEngine';
 import {
   X,
   Check,
@@ -75,6 +75,7 @@ export default function EditExpenseModal({
 
   // Sync state whenever selected expense changes
   useEffect(() => {
+    let cancelled = false;
     if (expense) {
       setAmountRupees((expense.amountPaise / 100).toString());
       setDescription(expense.description || '');
@@ -84,10 +85,30 @@ export default function EditExpenseModal({
       setPaymentDate(expense.paymentDate || getTodayIST());
       setPaidByUserId(expense.submittedByUserId || expense.paidByUserId || DEFAULT_PROFILES[0].id);
       setNotes(expense.notes || '');
+      setReceiptBlob(null);
+      setHasReceipt(Boolean(expense.hasReceipt));
       setReceiptPreview(expense.receiptDataUrl || null);
-      setReceiptBlob(expense.receiptBlob || null);
-      setHasReceipt(Boolean(expense.hasReceipt && (expense.receiptDataUrl || expense.receiptBlob)));
+
+      if (expense.hasReceipt && !expense.receiptDataUrl) {
+        getExpenseReceipt(expense.clientUuid).then(async (localUrl) => {
+          if (cancelled) return;
+          if (localUrl) {
+            setReceiptPreview(localUrl);
+            return;
+          }
+          if (typeof navigator !== 'undefined' && navigator.onLine) {
+            const remoteUrl = await fetchExpenseReceipt(expense.clientUuid);
+            if (!cancelled && remoteUrl) {
+              await saveExpenseReceipt(expense.clientUuid, remoteUrl);
+              setReceiptPreview(remoteUrl);
+            }
+          }
+        });
+      }
     }
+    return () => {
+      cancelled = true;
+    };
   }, [expense]);
 
   if (!isOpen || !expense) return null;
@@ -164,8 +185,6 @@ export default function EditExpenseModal({
         submittedByName: selectedPayer.fullName,
         notes: notes.trim() || undefined,
         hasReceipt,
-        receiptDataUrl: receiptPreview || undefined,
-        receiptBlob: receiptBlob || undefined,
         syncStatus: 'pending', // Re-sync the edited data to server
       };
 
@@ -173,6 +192,12 @@ export default function EditExpenseModal({
         updates.verificationStatus = 'verified';
         updates.verifiedByUserId = currentUser.id;
         updates.verifiedAt = new Date().toISOString();
+      }
+
+      if (hasReceipt && receiptPreview) {
+        await saveExpenseReceipt(expense.clientUuid, receiptPreview);
+      } else if (!hasReceipt) {
+        await deleteExpenseReceipt(expense.clientUuid);
       }
 
       await db.expenses.update(expense.clientUuid, updates);

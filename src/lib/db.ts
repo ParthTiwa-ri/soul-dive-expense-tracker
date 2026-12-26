@@ -2,6 +2,12 @@ import Dexie, { Table } from 'dexie';
 import { Expense, Category, ProjectPhase, Vendor, UserProfile, BankTransfer, BankAccount } from '@/types';
 import { DEFAULT_CATEGORIES, DEFAULT_PHASES, DEFAULT_PROFILES } from './constants';
 
+export interface StoredReceipt {
+  clientUuid: string;
+  dataUrl: string;
+  updatedAt: string;
+}
+
 export class SoulDiveDatabase extends Dexie {
   expenses!: Table<Expense, string>;
   categories!: Table<Category, string>;
@@ -10,6 +16,8 @@ export class SoulDiveDatabase extends Dexie {
   profiles!: Table<UserProfile, string>;
   bankTransfers!: Table<BankTransfer, string>;
   bankAccounts!: Table<BankAccount, string>;
+  expenseReceipts!: Table<StoredReceipt, string>;
+  transferReceipts!: Table<StoredReceipt, string>;
 
   constructor() {
     super('SoulDiveExpenseDB');
@@ -31,10 +39,97 @@ export class SoulDiveDatabase extends Dexie {
       bankTransfers: 'clientUuid, id, transferDate, syncStatus, status, fromAccountName, toAccountName',
       bankAccounts: 'clientUuid, id, name, syncStatus, isActive',
     });
+
+    // Incremental v4: separate heavy base64 receipt photos into dedicated album stores
+    // so db.expenses and db.bankTransfers stay lightweight text-only rows in memory.
+    this.version(4)
+      .stores({
+        expenses: 'clientUuid, id, paymentDate, syncStatus, verificationStatus, submittedByUserId, categoryId, recordType, status',
+        bankTransfers: 'clientUuid, id, transferDate, syncStatus, status, fromAccountName, toAccountName',
+        bankAccounts: 'clientUuid, id, name, syncStatus, isActive',
+        expenseReceipts: 'clientUuid',
+        transferReceipts: 'clientUuid',
+      })
+      .upgrade(async (tx) => {
+        const nowIso = new Date().toISOString();
+
+        const expensesWithPhotos = (await tx.table('expenses').toArray()).filter(
+          (e: any) => Boolean(e.receiptDataUrl)
+        );
+        if (expensesWithPhotos.length > 0) {
+          await tx.table('expenseReceipts').bulkPut(
+            expensesWithPhotos.map((e: any) => ({
+              clientUuid: e.clientUuid,
+              dataUrl: e.receiptDataUrl,
+              updatedAt: nowIso,
+            }))
+          );
+        }
+        await tx
+          .table('expenses')
+          .toCollection()
+          .modify((e: any) => {
+            if ('receiptDataUrl' in e) delete e.receiptDataUrl;
+            if ('receiptBlob' in e) delete e.receiptBlob;
+          });
+
+        const transfersWithPhotos = (await tx.table('bankTransfers').toArray()).filter(
+          (t: any) => Boolean(t.receiptDataUrl)
+        );
+        if (transfersWithPhotos.length > 0) {
+          await tx.table('transferReceipts').bulkPut(
+            transfersWithPhotos.map((t: any) => ({
+              clientUuid: t.clientUuid,
+              dataUrl: t.receiptDataUrl,
+              updatedAt: nowIso,
+            }))
+          );
+        }
+        await tx
+          .table('bankTransfers')
+          .toCollection()
+          .modify((t: any) => {
+            if ('receiptDataUrl' in t) delete t.receiptDataUrl;
+          });
+      });
   }
 }
 
 export const db = new SoulDiveDatabase();
+
+export async function saveExpenseReceipt(clientUuid: string, dataUrl: string): Promise<void> {
+  await db.expenseReceipts.put({
+    clientUuid,
+    dataUrl,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function getExpenseReceipt(clientUuid: string): Promise<string | undefined> {
+  const row = await db.expenseReceipts.get(clientUuid);
+  return row?.dataUrl;
+}
+
+export async function deleteExpenseReceipt(clientUuid: string): Promise<void> {
+  await db.expenseReceipts.delete(clientUuid);
+}
+
+export async function saveTransferReceipt(clientUuid: string, dataUrl: string): Promise<void> {
+  await db.transferReceipts.put({
+    clientUuid,
+    dataUrl,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+export async function getTransferReceipt(clientUuid: string): Promise<string | undefined> {
+  const row = await db.transferReceipts.get(clientUuid);
+  return row?.dataUrl;
+}
+
+export async function deleteTransferReceipt(clientUuid: string): Promise<void> {
+  await db.transferReceipts.delete(clientUuid);
+}
 
 /**
  * Initializes default master data in IndexedDB on first launch so the app

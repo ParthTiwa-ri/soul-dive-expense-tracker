@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { UserProfile, UserRole } from '@/types';
 import { DEFAULT_PROFILES, SUPER_ADMIN_PROFILE, SUPER_ADMIN_SECRET_PIN } from '@/lib/constants';
-import { db, initializeLocalDatabase } from '@/lib/db';
+import { db, initializeLocalDatabase, deleteExpenseReceipt, deleteTransferReceipt } from '@/lib/db';
 import { syncPendingExpenses, applyRemoteRealtimeEvent, SyncStats } from '@/lib/syncEngine';
 import { syncBankTransfers, applyRemoteTransferRealtimeEvent } from '@/lib/transferSyncEngine';
 import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
@@ -307,6 +307,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       try {
         if (event.data?.type === 'expense_deleted' && event.data.clientUuid) {
           await db.expenses.delete(event.data.clientUuid);
+          await deleteExpenseReceipt(event.data.clientUuid);
           await refreshSyncStats();
         } else {
           triggerSyncDebounced();
@@ -336,6 +337,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const deletedUuid = payload.payload?.clientUuid;
           if (deletedUuid) {
             await db.expenses.delete(deletedUuid);
+            await deleteExpenseReceipt(deletedUuid);
             await refreshSyncStats();
           } else {
             triggerSyncDebounced();
@@ -450,6 +452,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
           if (event.data?.type === 'transfer_deleted' && event.data.clientUuid) {
             await db.bankTransfers.delete(event.data.clientUuid);
+            await deleteTransferReceipt(event.data.clientUuid);
             setTransferSyncVersion((v) => v + 1);
             await refreshTransferStats();
           } else {
@@ -471,6 +474,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           const deletedUuid = payload.payload?.clientUuid;
           if (deletedUuid) {
             await db.bankTransfers.delete(deletedUuid);
+            await deleteTransferReceipt(deletedUuid);
             setTransferSyncVersion((v) => v + 1);
             await refreshTransferStats();
           } else {
