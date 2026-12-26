@@ -135,3 +135,42 @@ export interface AuditLogEntry {
   createdAt: string;
 }
 
+export interface BankAccount {
+  id?: string; // Server UUID once synced
+  clientUuid: string;
+  name: string;
+  bankName?: string;
+  accountLast4?: string;
+  isActive: boolean;
+  createdByUserId?: string;
+  createdAt: string;
+  updatedAt?: string;
+  syncStatus: SyncStatus;
+  syncError?: string;
+}
+
+export interface BankTransfer {
+  id?: string; // Server UUID once synced
+  clientUuid: string;
+  amountPaise: number; // Strictly integer paise (1 INR = 100 paise)
+  currency: 'INR';
+  fromAccountId?: string;
+  fromAccountName: string;
+  toAccountId?: string;
+  toAccountName: string;
+  transferDate: string; // YYYY-MM-DD
+  transferTime?: string; // HH:MM
+  referenceNo?: string; // UTR / Transaction Reference No.
+  notes?: string;
+  status: ExpenseStatus; // 'active' | 'voided'
+  recordedByUserId: string;
+  recordedByName: string;
+  deviceCreatedAt: string;
+  serverCreatedAt?: string;
+  syncStatus: SyncStatus;
+  syncError?: string;
+  lastSyncAttemptAt?: string;
+  hasReceipt: boolean;
+  receiptDataUrl?: string; // Compressed base64 preview/screenshot
+}
+

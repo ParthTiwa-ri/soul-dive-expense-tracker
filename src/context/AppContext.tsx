@@ -5,6 +5,8 @@ import { UserProfile, UserRole } from '@/types';
 import { DEFAULT_PROFILES, SUPER_ADMIN_PROFILE, SUPER_ADMIN_SECRET_PIN } from '@/lib/constants';
 import { db, initializeLocalDatabase } from '@/lib/db';
 import { syncPendingExpenses, applyRemoteRealtimeEvent, SyncStats } from '@/lib/syncEngine';
+import { syncBankTransfers, applyRemoteTransferRealtimeEvent } from '@/lib/transferSyncEngine';
+import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
 import { supabase } from '@/lib/supabase';
 
 interface AppContextType {
@@ -17,6 +19,10 @@ interface AppContextType {
   syncVersion: number;
   triggerSync: () => Promise<void>;
   isSyncing: boolean;
+  transferSyncVersion: number;
+  transferPendingCount: number;
+  isSyncingTransfers: boolean;
+  triggerTransferSync: () => Promise<void>;
   isSuperAdmin: boolean;
   unlockSuperAdmin: (pin: string) => boolean;
   exitSuperAdmin: () => void;
@@ -32,6 +38,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [syncVersion, setSyncVersion] = useState<number>(0);
+  const [isSyncingTransfers, setIsSyncingTransfers] = useState<boolean>(false);
+  const [transferSyncVersion, setTransferSyncVersion] = useState<number>(0);
+  const [transferPendingCount, setTransferPendingCount] = useState<number>(0);
   const [toast, setToast] = useState<string | null>(null);
   const toastTimeoutRef = React.useRef<any>(null);
 
@@ -309,6 +318,139 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  // 6. Isolated Bank Transfers sync (active ONLY for owner / super_admin profiles)
+  const canSeeTransfers = canAccessBankTransfers(currentUser.role);
+
+  const refreshTransferStats = async () => {
+    try {
+      const [pendingTransfers, pendingAccounts] = await Promise.all([
+        db.bankTransfers.filter((t) => t.syncStatus === 'pending' || t.syncStatus === 'syncing' || t.syncStatus === 'failed').count(),
+        db.bankAccounts.filter((a) => a.syncStatus === 'pending' || a.syncStatus === 'syncing' || a.syncStatus === 'failed').count(),
+      ]);
+      const total = pendingTransfers + pendingAccounts;
+      setTransferPendingCount((prev) => {
+        if (prev !== total) {
+          setTransferSyncVersion((v) => v + 1);
+        }
+        return total;
+      });
+    } catch {}
+  };
+
+  const triggerTransferSync = async () => {
+    if (!canSeeTransfers || isSyncingTransfers || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    setIsSyncingTransfers(true);
+    try {
+      const result = await syncBankTransfers();
+      if (result.syncedCount > 0 || result.pulledCount > 0) {
+        setTransferSyncVersion((v) => v + 1);
+      }
+    } catch (e) {
+      console.warn('Transfer sync failed:', e);
+    } finally {
+      setIsSyncingTransfers(false);
+      await refreshTransferStats();
+    }
+  };
+
+  useEffect(() => {
+    if (!canSeeTransfers || typeof window === 'undefined') return;
+
+    refreshTransferStats();
+    if (navigator.onLine) {
+      triggerTransferSync();
+    }
+
+    const periodicTransferSync = setInterval(() => {
+      if (navigator.onLine) triggerTransferSync();
+    }, 20000);
+
+    const handleFocus = () => {
+      if (navigator.onLine) triggerTransferSync();
+    };
+    window.addEventListener('focus', handleFocus);
+
+    const handleOnline = () => {
+      triggerTransferSync();
+    };
+    window.addEventListener('online', handleOnline);
+
+    // Cross-tab transfer broadcast
+    let localTransferTab: BroadcastChannel | null = null;
+    if ('BroadcastChannel' in window) {
+      localTransferTab = new BroadcastChannel('souldive_transfer_sync');
+      localTransferTab.onmessage = async (event) => {
+        try {
+          if (event.data?.type === 'transfer_deleted' && event.data.clientUuid) {
+            await db.bankTransfers.delete(event.data.clientUuid);
+            setTransferSyncVersion((v) => v + 1);
+            await refreshTransferStats();
+          } else {
+            await triggerTransferSync();
+          }
+        } catch {}
+      };
+    }
+
+    // Separate Supabase Realtime channel for bank transfers & bank accounts
+    let transferChannel: ReturnType<NonNullable<typeof supabase>['channel']> | null = null;
+    if (supabase) {
+      try {
+        transferChannel = supabase.channel('bank_transfers_live_shared');
+        transferChannel.on('broadcast', { event: 'transfer_updated' }, async () => {
+          await triggerTransferSync();
+        });
+        transferChannel.on('broadcast', { event: 'transfer_deleted' }, async (payload) => {
+          const deletedUuid = payload.payload?.clientUuid;
+          if (deletedUuid) {
+            await db.bankTransfers.delete(deletedUuid);
+            setTransferSyncVersion((v) => v + 1);
+            await refreshTransferStats();
+          } else {
+            await triggerTransferSync();
+          }
+        });
+        transferChannel.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'bank_transfers' },
+          async (payload) => {
+            const row = payload.eventType === 'DELETE' ? payload.old : payload.new;
+            await applyRemoteTransferRealtimeEvent('bank_transfers', payload.eventType as any, row);
+            setTransferSyncVersion((v) => v + 1);
+            await refreshTransferStats();
+          }
+        );
+        transferChannel.on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'bank_accounts' },
+          async (payload) => {
+            const row = payload.eventType === 'DELETE' ? payload.old : payload.new;
+            await applyRemoteTransferRealtimeEvent('bank_accounts', payload.eventType as any, row);
+            setTransferSyncVersion((v) => v + 1);
+            await refreshTransferStats();
+          }
+        );
+        transferChannel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') {
+            triggerTransferSync();
+          }
+        });
+      } catch (e) {
+        console.warn('Transfer realtime setup failed:', e);
+      }
+    }
+
+    return () => {
+      clearInterval(periodicTransferSync);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      localTransferTab?.close();
+      if (transferChannel && supabase) {
+        supabase.removeChannel(transferChannel);
+      }
+    };
+  }, [canSeeTransfers]);
+
   return (
     <AppContext.Provider
       value={{
@@ -321,6 +463,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         syncVersion,
         triggerSync,
         isSyncing,
+        transferSyncVersion,
+        transferPendingCount,
+        isSyncingTransfers,
+        triggerTransferSync,
         isSuperAdmin,
         unlockSuperAdmin,
         exitSuperAdmin,

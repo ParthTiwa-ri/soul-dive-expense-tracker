@@ -2,11 +2,14 @@
 
 import React from 'react';
 import { useApp } from '@/context/AppContext';
-import { PlusCircle, BookOpen, BarChart3, ShieldCheck } from 'lucide-react';
+import { PlusCircle, BookOpen, BarChart3, ShieldCheck, ArrowLeftRight } from 'lucide-react';
+import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
+
+export type AppTab = 'entry' | 'ledger' | 'dashboard' | 'approvals' | 'transfers';
 
 interface BottomNavProps {
-  activeTab: 'entry' | 'ledger' | 'dashboard' | 'approvals';
-  onSelectTab: (tab: 'entry' | 'ledger' | 'dashboard' | 'approvals') => void;
+  activeTab: AppTab;
+  onSelectTab: (tab: AppTab) => void;
   pendingApprovalsCount?: number;
 }
 
@@ -17,7 +20,7 @@ export default function BottomNav({
 }: BottomNavProps) {
   const { language, currentUser } = useApp();
   const isHindi = language === 'hi';
-  const isOwner = currentUser.role === 'owner' || currentUser.role === 'super_admin';
+  const isOwner = canAccessBankTransfers(currentUser.role);
 
   const allTabs = [
     {
@@ -49,33 +52,53 @@ export default function BottomNav({
       badge: pendingApprovalsCount,
       requiresOwner: true,
     },
+    {
+      id: 'transfers' as const,
+      labelHi: 'ट्रांसफर',
+      labelEn: 'Transfers',
+      icon: ArrowLeftRight,
+      requiresOwner: true,
+    },
   ];
 
-  // Filter tabs: Contributor sees 3 simple tabs, Manu (owner) sees all 4 including Approvals
+  // Contributor sees 3 simple tabs; Manu (owner) / Super Admin sees 5 tabs including Approvals & Transfers
   const visibleTabs = allTabs.filter((tab) => !tab.requiresOwner || isOwner);
+  const gridColsClass =
+    visibleTabs.length === 3
+      ? 'grid-cols-3'
+      : visibleTabs.length === 4
+      ? 'grid-cols-4'
+      : 'grid-cols-5';
 
   return (
     <nav className="fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 safe-bottom shadow-lg">
-      <div className={`max-w-md mx-auto grid ${visibleTabs.length === 3 ? 'grid-cols-3' : 'grid-cols-4'} px-2 py-1.5`}>
+      <div className={`max-w-lg mx-auto grid ${gridColsClass} px-1.5 py-1.5`}>
         {visibleTabs.map((tab) => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
+          const isTransfers = tab.id === 'transfers';
           const badgeCount = (tab as any).badge || 0;
 
           return (
             <button
               key={tab.id}
               onClick={() => onSelectTab(tab.id)}
-              className={`relative flex flex-col items-center justify-center py-1 px-1 rounded-xl transition-all duration-150 active:scale-95 ${
+              className={`relative flex flex-col items-center justify-center py-1 px-0.5 rounded-xl transition-all duration-150 active:scale-95 ${
                 isActive
-                  ? 'text-cyan-700 font-bold bg-cyan-50/80'
+                  ? isTransfers
+                    ? 'text-indigo-700 font-bold bg-indigo-50/90'
+                    : 'text-cyan-700 font-bold bg-cyan-50/80'
                   : 'text-slate-500 hover:text-slate-700 font-medium'
               }`}
             >
               <div className="relative">
                 <Icon
                   className={`w-5 h-5 mb-0.5 ${
-                    isActive ? 'stroke-[2.5px] text-cyan-600' : 'stroke-[1.75px]'
+                    isActive
+                      ? isTransfers
+                        ? 'stroke-[2.5px] text-indigo-600'
+                        : 'stroke-[2.5px] text-cyan-600'
+                      : 'stroke-[1.75px]'
                   }`}
                 />
                 {badgeCount > 0 && (
@@ -84,7 +107,7 @@ export default function BottomNav({
                   </span>
                 )}
               </div>
-              <span className="text-[11px] leading-tight truncate">
+              <span className="text-[10px] sm:text-[11px] leading-tight truncate max-w-full">
                 {isHindi ? tab.labelHi : tab.labelEn}
               </span>
             </button>

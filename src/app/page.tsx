@@ -7,8 +7,9 @@ import { useApp } from '@/context/AppContext';
 import { Expense } from '@/types';
 import { db } from '@/lib/db';
 import Header from '@/components/Header';
-import BottomNav from '@/components/BottomNav';
+import BottomNav, { AppTab } from '@/components/BottomNav';
 import RecentExpensesList from '@/components/RecentExpensesList';
+import { canAccessBankTransfers } from '@/lib/bankTransferUtils';
 import { Mic, Plus, CloudOff, RefreshCw, Sparkles, CheckCircle2 } from 'lucide-react';
 
 // Lazy-load heavy components on demand so initial page load and LCP are instantaneous (< 1s)
@@ -39,6 +40,15 @@ const ApprovalView = dynamic(() => import('@/components/ApprovalView'), {
   ),
 });
 
+const BankTransfersView = dynamic(() => import('@/components/BankTransfersView'), {
+  ssr: false,
+  loading: () => (
+    <div className="p-8 text-center text-xs text-slate-400 animate-pulse">
+      लोड हो रहा है...
+    </div>
+  ),
+});
+
 const VoiceRecorderModal = dynamic(() => import('@/components/VoiceRecorderModal'), {
   ssr: false,
 });
@@ -48,21 +58,31 @@ const QuickExpenseModal = dynamic(() => import('@/components/QuickExpenseModal')
 });
 
 export default function HomePage() {
-  const { language, isOnline, syncStats, triggerSync, isSyncing, currentUser, syncVersion, toast } = useApp();
+  const {
+    language,
+    isOnline,
+    syncStats,
+    triggerSync,
+    isSyncing,
+    currentUser,
+    syncVersion,
+    transferSyncVersion,
+    toast,
+  } = useApp();
   const isHindi = language === 'hi';
+  const isOwnerOrSuper = canAccessBankTransfers(currentUser.role);
 
-  const [activeTab, setActiveTab] = useState<'entry' | 'ledger' | 'dashboard' | 'approvals'>('entry');
+  const [activeTab, setActiveTab] = useState<AppTab>('entry');
   const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [isManualModalOpen, setIsManualModalOpen] = useState(false);
   const [manualInitialData, setManualInitialData] = useState<Partial<Expense> | null>(null);
 
-  // If current active tab is approvals but user is not owner/super_admin, safely fallback to entry tab
+  // If current active tab is owner-only but user is not owner/super_admin, safely fallback to entry tab
   React.useEffect(() => {
-    const isOwnerOrSuper = currentUser.role === 'owner' || currentUser.role === 'super_admin';
-    if (!isOwnerOrSuper && activeTab === 'approvals') {
+    if (!isOwnerOrSuper && (activeTab === 'approvals' || activeTab === 'transfers')) {
       setActiveTab('entry');
     }
-  }, [currentUser.role, activeTab]);
+  }, [isOwnerOrSuper, activeTab]);
 
   // Live reactive query directly linked to Dexie IndexedDB (strictly active, non-voided expenses)
   const liveExpenses = useLiveQuery(
@@ -75,6 +95,33 @@ export default function HomePage() {
       );
     },
     [syncVersion],
+    []
+  );
+
+  // Completely isolated live queries for Bank Transfers & Saved Bank Accounts (never mixed with expenses)
+  const liveBankTransfers = useLiveQuery(
+    async () => {
+      if (!isOwnerOrSuper) return [];
+      const activeTransfers = await db.bankTransfers
+        .filter((t) => t.status !== 'voided')
+        .toArray();
+      return activeTransfers.sort(
+        (a, b) => new Date(b.transferDate).getTime() - new Date(a.transferDate).getTime()
+      );
+    },
+    [isOwnerOrSuper, transferSyncVersion],
+    []
+  );
+
+  const liveBankAccounts = useLiveQuery(
+    async () => {
+      if (!isOwnerOrSuper) return [];
+      const activeAccounts = await db.bankAccounts
+        .filter((a) => a.isActive !== false)
+        .toArray();
+      return activeAccounts.sort((a, b) => a.name.localeCompare(b.name));
+    },
+    [isOwnerOrSuper, transferSyncVersion],
     []
   );
 
@@ -230,9 +277,22 @@ export default function HomePage() {
 
 
         {/* TAB 4: APPROVALS & VERIFICATION */}
-        {activeTab === 'approvals' && (
+        {activeTab === 'approvals' && isOwnerOrSuper && (
           <div className="animate-in fade-in duration-200">
             <ApprovalView expenses={expenses} />
+          </div>
+        )}
+
+        {/* TAB 5: ISOLATED BANK-TO-BANK TRANSFERS (OWNER / SUPER ADMIN ONLY) */}
+        {activeTab === 'transfers' && isOwnerOrSuper && (
+          <div className="animate-in fade-in duration-200">
+            <h2 className="text-lg font-black text-indigo-950 mb-3 px-1">
+              {isHindi ? 'बैंक ट्रांसफर रजिस्टर' : 'Bank Transfers'}
+            </h2>
+            <BankTransfersView
+              transfers={liveBankTransfers || []}
+              accounts={liveBankAccounts || []}
+            />
           </div>
         )}
       </main>

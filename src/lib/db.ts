@@ -1,5 +1,5 @@
 import Dexie, { Table } from 'dexie';
-import { Expense, Category, ProjectPhase, Vendor, UserProfile } from '@/types';
+import { Expense, Category, ProjectPhase, Vendor, UserProfile, BankTransfer, BankAccount } from '@/types';
 import { DEFAULT_CATEGORIES, DEFAULT_PHASES, DEFAULT_PROFILES } from './constants';
 
 export class SoulDiveDatabase extends Dexie {
@@ -8,6 +8,8 @@ export class SoulDiveDatabase extends Dexie {
   phases!: Table<ProjectPhase, string>;
   vendors!: Table<Vendor, string>;
   profiles!: Table<UserProfile, string>;
+  bankTransfers!: Table<BankTransfer, string>;
+  bankAccounts!: Table<BankAccount, string>;
 
   constructor() {
     super('SoulDiveExpenseDB');
@@ -21,6 +23,13 @@ export class SoulDiveDatabase extends Dexie {
 
     this.version(2).stores({
       expenses: 'clientUuid, id, paymentDate, syncStatus, verificationStatus, submittedByUserId, categoryId, recordType, status',
+    });
+
+    // Incremental v3: strictly additive isolated stores for Bank-to-Bank Transfers
+    this.version(3).stores({
+      expenses: 'clientUuid, id, paymentDate, syncStatus, verificationStatus, submittedByUserId, categoryId, recordType, status',
+      bankTransfers: 'clientUuid, id, transferDate, syncStatus, status, fromAccountName, toAccountName',
+      bankAccounts: 'clientUuid, id, name, syncStatus, isActive',
     });
   }
 }
