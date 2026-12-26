@@ -88,10 +88,10 @@ describe('Scaling: Pagination, Truncated Guard, and Soft-Delete Tombstones', () 
     ).json();
     expect(photoData.receiptDataUrl).toBeNull();
 
-    // Delta pull delivers tombstone directly and omits activeUuids
+    // Delta pull with ?tombstones=1 delivers tombstone directly and omits activeUuids
     const deltaData = await (
       await getExpenses({
-        url: `http://localhost:3000/api/sync/expenses?since=${encodeURIComponent(beforeIso)}`,
+        url: `http://localhost:3000/api/sync/expenses?since=${encodeURIComponent(beforeIso)}&tombstones=1`,
       } as any)
     ).json();
     expect(deltaData.delta).toBe(true);
@@ -101,6 +101,16 @@ describe('Scaling: Pagination, Truncated Guard, and Soft-Delete Tombstones', () 
     expect(tomb).toBeDefined();
     expect(tomb.status).toBe('voided');
     expect(tomb.hasReceipt).toBe(false);
+
+    // Legacy delta pull (no tombstones=1) still returns activeUuids so old clients never wipe IndexedDB
+    const legacyDelta = await (
+      await getExpenses({
+        url: `http://localhost:3000/api/sync/expenses?since=${encodeURIComponent(beforeIso)}`,
+      } as any)
+    ).json();
+    expect(legacyDelta.tombstones).toBe(false);
+    expect(Array.isArray(legacyDelta.activeUuids)).toBe(true);
+    expect(legacyDelta.activeUuids).not.toContain(uuid);
   });
 
   it('soft-delete tombstones work for bank transfers and bank accounts', async () => {
@@ -132,7 +142,7 @@ describe('Scaling: Pagination, Truncated Guard, and Soft-Delete Tombstones', () 
 
     const trfDelta = await (
       await getTransfers({
-        url: `http://localhost:3000/api/sync/transfers?since=${encodeURIComponent(beforeIso)}`,
+        url: `http://localhost:3000/api/sync/transfers?since=${encodeURIComponent(beforeIso)}&tombstones=1`,
       } as any)
     ).json();
     expect(trfDelta.tombstones).toBe(true);
@@ -141,7 +151,7 @@ describe('Scaling: Pagination, Truncated Guard, and Soft-Delete Tombstones', () 
 
     const accDelta = await (
       await getAccounts({
-        url: `http://localhost:3000/api/sync/bank-accounts?since=${encodeURIComponent(beforeIso)}`,
+        url: `http://localhost:3000/api/sync/bank-accounts?since=${encodeURIComponent(beforeIso)}&tombstones=1`,
       } as any)
     ).json();
     expect(accDelta.tombstones).toBe(true);

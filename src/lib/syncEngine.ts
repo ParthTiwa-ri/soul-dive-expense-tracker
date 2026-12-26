@@ -203,9 +203,11 @@ export async function pullRemoteExpenses(options?: { full?: boolean }): Promise<
   }
 
   try {
-    const sinceParam = options?.full ? null : getSinceParam(EXPENSES_LAST_PULL_KEY);
+    // Auto-heal: if local IndexedDB is empty while localStorage still holds a bookmark, force a full lightweight pull
+    const localCount = await db.expenses.count();
+    const sinceParam = options?.full || localCount === 0 ? null : getSinceParam(EXPENSES_LAST_PULL_KEY);
     const url = sinceParam
-      ? `/api/sync/expenses?since=${encodeURIComponent(sinceParam)}`
+      ? `/api/sync/expenses?since=${encodeURIComponent(sinceParam)}&tombstones=1`
       : '/api/sync/expenses';
 
     const response = await fetch(url);

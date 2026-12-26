@@ -356,6 +356,7 @@ export async function GET(req?: NextRequest) {
   const searchParams = req?.url ? new URL(req.url).searchParams : new URLSearchParams();
   const receiptFor = searchParams.get('receiptFor');
   const sinceParam = searchParams.get('since');
+  const useTombstones = searchParams.get('tombstones') === '1';
   const validSince =
     sinceParam && !Number.isNaN(Date.parse(sinceParam)) ? new Date(sinceParam).toISOString() : null;
 
@@ -385,35 +386,78 @@ export async function GET(req?: NextRequest) {
 
       const serverTime = new Date().toISOString();
 
-      // 2. Delta sync mode with soft-delete tombstones:
-      //    Returns ONLY rows changed since `since` (including `status = 'voided'` tombstones).
-      //    No longer fetches or sends the full `activeUuids` array — stays O(changed rows) forever.
+      // 2. Delta sync mode:
+      //    - New clients pass `?tombstones=1`: receive changed rows + soft-delete tombstones, NO `activeUuids` (O(changed rows)).
+      //    - Legacy clients omitting `tombstones=1` (e.g. df63e44): still receive `activeUuids` so they never wipe local IndexedDB.
       if (validSince) {
-        const changedRes = await fetchAllSupabasePages((from, to) =>
-          supabase
-            .from('expenses')
-            .select(EXPENSE_LIST_COLUMNS)
-            .gt('updated_at', validSince)
-            .order('updated_at', { ascending: false })
-            .order('id', { ascending: false })
-            .range(from, to)
-        );
+        if (useTombstones) {
+          const changedRes = await fetchAllSupabasePages((from, to) =>
+            supabase
+              .from('expenses')
+              .select(EXPENSE_LIST_COLUMNS)
+              .gt('updated_at', validSince)
+              .order('updated_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to)
+          );
 
-        if (changedRes.error) {
-          console.error('Supabase delta fetch error in GET /api/sync/expenses:', changedRes.error);
+          if (changedRes.error) {
+            console.error('Supabase delta fetch error in GET /api/sync/expenses:', changedRes.error);
+            return NextResponse.json(
+              { error: changedRes.error?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
+              { status: 500 }
+            );
+          }
+
+          return NextResponse.json({
+            delta: true,
+            tombstones: true,
+            truncated: changedRes.truncated,
+            serverTime,
+            totalCount: changedRes.rows.length,
+            records: changedRes.rows,
+            source: 'supabase',
+          });
+        }
+
+        const [changedRes, uuidsRes] = await Promise.all([
+          fetchAllSupabasePages((from, to) =>
+            supabase
+              .from('expenses')
+              .select(EXPENSE_LIST_COLUMNS)
+              .neq('status', 'voided')
+              .gt('updated_at', validSince)
+              .order('updated_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to)
+          ),
+          fetchAllSupabasePages<{ client_uuid: string }>((from, to) =>
+            supabase
+              .from('expenses')
+              .select('client_uuid')
+              .neq('status', 'voided')
+              .order('id', { ascending: true })
+              .range(from, to)
+          ),
+        ]);
+
+        if (changedRes.error || uuidsRes.error) {
+          const err = changedRes.error || uuidsRes.error;
+          console.error('Supabase legacy delta fetch error in GET /api/sync/expenses:', err);
           return NextResponse.json(
-            { error: changedRes.error?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
+            { error: err?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
             { status: 500 }
           );
         }
 
         return NextResponse.json({
           delta: true,
-          tombstones: true,
-          truncated: changedRes.truncated,
+          tombstones: false,
+          truncated: changedRes.truncated || uuidsRes.truncated,
           serverTime,
           totalCount: changedRes.rows.length,
           records: changedRes.rows,
+          activeUuids: uuidsRes.rows.map((r) => r.client_uuid).filter(Boolean),
           source: 'supabase',
         });
       }
@@ -466,18 +510,37 @@ export async function GET(req?: NextRequest) {
 
   if (validSince) {
     const sinceMs = Date.parse(validSince);
-    const records = Array.from(localFallbackLedger.values())
+    if (useTombstones) {
+      const records = Array.from(localFallbackLedger.values())
+        .filter((e) => Date.parse(e.updatedAt || e.serverCreatedAt) > sinceMs)
+        .sort((a, b) => Date.parse(b.updatedAt || b.serverCreatedAt) - Date.parse(a.updatedAt || a.serverCreatedAt))
+        .map(({ receiptDataUrl: _omit, ...rest }) => rest);
+
+      return NextResponse.json({
+        delta: true,
+        tombstones: true,
+        truncated: false,
+        serverTime: new Date().toISOString(),
+        totalCount: records.length,
+        records,
+        source: 'local_memory',
+      });
+    }
+
+    const active = Array.from(localFallbackLedger.values()).filter((e) => e.status !== 'voided');
+    const records = active
       .filter((e) => Date.parse(e.updatedAt || e.serverCreatedAt) > sinceMs)
       .sort((a, b) => Date.parse(b.updatedAt || b.serverCreatedAt) - Date.parse(a.updatedAt || a.serverCreatedAt))
       .map(({ receiptDataUrl: _omit, ...rest }) => rest);
 
     return NextResponse.json({
       delta: true,
-      tombstones: true,
+      tombstones: false,
       truncated: false,
       serverTime: new Date().toISOString(),
       totalCount: records.length,
       records,
+      activeUuids: active.map((r) => r.clientUuid),
       source: 'local_memory',
     });
   }

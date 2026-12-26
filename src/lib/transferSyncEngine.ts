@@ -116,9 +116,10 @@ export async function fetchTransferReceipt(clientUuid: string): Promise<string |
 export async function pullRemoteBankAccounts(options?: { full?: boolean }): Promise<number> {
   if (typeof window === 'undefined' || !navigator.onLine) return 0;
   try {
-    const sinceParam = options?.full ? null : getSinceParam(ACCOUNTS_LAST_PULL_KEY);
+    const localCount = await db.bankAccounts.count();
+    const sinceParam = options?.full || localCount === 0 ? null : getSinceParam(ACCOUNTS_LAST_PULL_KEY);
     const url = sinceParam
-      ? `/api/sync/bank-accounts?since=${encodeURIComponent(sinceParam)}`
+      ? `/api/sync/bank-accounts?since=${encodeURIComponent(sinceParam)}&tombstones=1`
       : '/api/sync/bank-accounts';
 
     const response = await fetch(url);
@@ -217,9 +218,10 @@ export async function pullRemoteBankAccounts(options?: { full?: boolean }): Prom
 export async function pullRemoteBankTransfers(options?: { full?: boolean }): Promise<number> {
   if (typeof window === 'undefined' || !navigator.onLine) return 0;
   try {
-    const sinceParam = options?.full ? null : getSinceParam(TRANSFERS_LAST_PULL_KEY);
+    const localCount = await db.bankTransfers.count();
+    const sinceParam = options?.full || localCount === 0 ? null : getSinceParam(TRANSFERS_LAST_PULL_KEY);
     const url = sinceParam
-      ? `/api/sync/transfers?since=${encodeURIComponent(sinceParam)}`
+      ? `/api/sync/transfers?since=${encodeURIComponent(sinceParam)}&tombstones=1`
       : '/api/sync/transfers';
 
     const response = await fetch(url);

@@ -242,6 +242,7 @@ export async function GET(req?: NextRequest) {
   const searchParams = req?.url ? new URL(req.url).searchParams : new URLSearchParams();
   const receiptFor = searchParams.get('receiptFor');
   const sinceParam = searchParams.get('since');
+  const useTombstones = searchParams.get('tombstones') === '1';
   const validSince =
     sinceParam && !Number.isNaN(Date.parse(sinceParam)) ? new Date(sinceParam).toISOString() : null;
 
@@ -264,32 +265,74 @@ export async function GET(req?: NextRequest) {
 
       const serverTime = new Date().toISOString();
 
-      // Delta sync with soft-delete tombstones (no full activeUuids scan)
+      // Delta sync: opt-in `?tombstones=1` omits `activeUuids`; legacy clients still receive `activeUuids`
       if (validSince) {
-        const changedRes = await fetchAllSupabasePages((from, to) =>
-          supabase
-            .from('bank_transfers')
-            .select(TRANSFER_LIST_COLUMNS)
-            .gt('updated_at', validSince)
-            .order('updated_at', { ascending: false })
-            .order('id', { ascending: false })
-            .range(from, to)
-        );
+        if (useTombstones) {
+          const changedRes = await fetchAllSupabasePages((from, to) =>
+            supabase
+              .from('bank_transfers')
+              .select(TRANSFER_LIST_COLUMNS)
+              .gt('updated_at', validSince)
+              .order('updated_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to)
+          );
 
-        if (changedRes.error) {
+          if (changedRes.error) {
+            return NextResponse.json(
+              { error: changedRes.error?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
+              { status: 500 }
+            );
+          }
+
+          return NextResponse.json({
+            delta: true,
+            tombstones: true,
+            truncated: changedRes.truncated,
+            serverTime,
+            totalCount: changedRes.rows.length,
+            records: changedRes.rows,
+            source: 'supabase',
+          });
+        }
+
+        const [changedRes, uuidsRes] = await Promise.all([
+          fetchAllSupabasePages((from, to) =>
+            supabase
+              .from('bank_transfers')
+              .select(TRANSFER_LIST_COLUMNS)
+              .neq('status', 'voided')
+              .gt('updated_at', validSince)
+              .order('updated_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to)
+          ),
+          fetchAllSupabasePages<{ client_uuid: string }>((from, to) =>
+            supabase
+              .from('bank_transfers')
+              .select('client_uuid')
+              .neq('status', 'voided')
+              .order('id', { ascending: true })
+              .range(from, to)
+          ),
+        ]);
+
+        if (changedRes.error || uuidsRes.error) {
+          const err = changedRes.error || uuidsRes.error;
           return NextResponse.json(
-            { error: changedRes.error?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
+            { error: err?.message || 'Delta fetch error', totalCount: 0, records: [], truncated: true },
             { status: 500 }
           );
         }
 
         return NextResponse.json({
           delta: true,
-          tombstones: true,
-          truncated: changedRes.truncated,
+          tombstones: false,
+          truncated: changedRes.truncated || uuidsRes.truncated,
           serverTime,
           totalCount: changedRes.rows.length,
           records: changedRes.rows,
+          activeUuids: uuidsRes.rows.map((r) => r.client_uuid).filter(Boolean),
           source: 'supabase',
         });
       }
@@ -338,18 +381,37 @@ export async function GET(req?: NextRequest) {
 
   if (validSince) {
     const sinceMs = Date.parse(validSince);
-    const records = Array.from(localFallbackTransfers.values())
+    if (useTombstones) {
+      const records = Array.from(localFallbackTransfers.values())
+        .filter((t) => Date.parse(t.updatedAt || t.serverCreatedAt) > sinceMs)
+        .sort((a, b) => Date.parse(b.updatedAt || b.serverCreatedAt) - Date.parse(a.updatedAt || a.serverCreatedAt))
+        .map(({ receiptDataUrl: _omit, ...rest }) => rest);
+
+      return NextResponse.json({
+        delta: true,
+        tombstones: true,
+        truncated: false,
+        serverTime: new Date().toISOString(),
+        totalCount: records.length,
+        records,
+        source: 'local_memory',
+      });
+    }
+
+    const active = Array.from(localFallbackTransfers.values()).filter((t) => t.status !== 'voided');
+    const records = active
       .filter((t) => Date.parse(t.updatedAt || t.serverCreatedAt) > sinceMs)
       .sort((a, b) => Date.parse(b.updatedAt || b.serverCreatedAt) - Date.parse(a.updatedAt || a.serverCreatedAt))
       .map(({ receiptDataUrl: _omit, ...rest }) => rest);
 
     return NextResponse.json({
       delta: true,
-      tombstones: true,
+      tombstones: false,
       truncated: false,
       serverTime: new Date().toISOString(),
       totalCount: records.length,
       records,
+      activeUuids: active.map((r) => r.clientUuid),
       source: 'local_memory',
     });
   }
