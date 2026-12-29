@@ -873,71 +873,71 @@ export default function BankTransfersView({
                 </div>
 
                 <div className="space-y-2">
-                  {group.items.map((trf) => (
-                    <div
-                      key={trf.clientUuid}
-                      onClick={() => {
-                        setSelectedTransfer(trf);
-                        setConfirmDelete(false);
-                      }}
-                      className="bg-white p-3.5 rounded-2xl border border-slate-200 hover:border-indigo-400 hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
-                    >
-                      {trf.hasReceipt ? (
-                        <ReceiptThumbnail
-                          kind="transfer"
-                          clientUuid={trf.clientUuid}
-                          hasReceipt={trf.hasReceipt}
-                          inlineFallback={trf.receiptDataUrl}
-                          onZoom={(url) => {
-                            setZoomImageUrl(url);
-                            setIsZoomed(false);
-                          }}
-                          className="w-11 h-11 rounded-xl overflow-hidden border border-indigo-200 flex-shrink-0 bg-slate-100"
-                        />
-                      ) : (
-                        <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center flex-shrink-0">
-                          <ArrowLeftRight className="w-4 h-4" />
-                        </div>
-                      )}
-
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <p className="text-sm font-extrabold text-slate-900 truncate">
-                            {trf.toAccountName}
-                          </p>
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wide flex-shrink-0 ${
-                              trf.transferMode === 'upi'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : trf.transferMode === 'cheque'
-                                ? 'bg-amber-100 text-amber-800'
-                                : 'bg-indigo-100 text-indigo-800'
-                            }`}
-                          >
-                            {formatTransferModeLabel(trf.transferMode, isHindi)}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5 truncate">
-                          <span>{formatShortDateDDMMYY(trf.transferDate)}</span>
-                          {trf.referenceNo && <span> • UTR: {trf.referenceNo}</span>}
-                          {trf.notes && <span> • {trf.notes}</span>}
-                        </p>
-                      </div>
-
-                      <div className="text-right flex-shrink-0">
-                        <p className="text-base font-black text-indigo-950 tracking-tight">
-                          {formatINR(trf.amountPaise)}
-                        </p>
-                        {trf.syncStatus !== 'synced' && (
-                          <span
-                            className={`inline-block w-2 h-2 rounded-full ${trf.syncStatus === 'failed' ? 'bg-rose-500' : 'bg-amber-400 animate-pulse'
-                              }`}
-                            title={trf.syncStatus}
+                  {group.items.map((trf) => {
+                    const hasPurpose = Boolean(trf.notes?.trim());
+                    return (
+                      <div
+                        key={trf.clientUuid}
+                        onClick={() => {
+                          setSelectedTransfer(trf);
+                          setConfirmDelete(false);
+                        }}
+                        className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200/90 hover:border-indigo-300 shadow-sm hover:shadow-md transition-all cursor-pointer flex items-center justify-between gap-3 active:scale-[0.99]"
+                      >
+                        {trf.hasReceipt ? (
+                          <ReceiptThumbnail
+                            kind="transfer"
+                            clientUuid={trf.clientUuid}
+                            hasReceipt={trf.hasReceipt}
+                            inlineFallback={trf.receiptDataUrl}
+                            onZoom={(url) => {
+                              setZoomImageUrl(url);
+                              setIsZoomed(false);
+                            }}
+                            className="w-11 h-11 rounded-xl overflow-hidden border border-indigo-200 flex-shrink-0 bg-slate-100"
                           />
-                        )}
+                        ) : null}
+
+                        {/* Left: Purpose (or account name fallback) & Date • Mode */}
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {hasPurpose ? trf.notes : trf.toAccountName}
+                          </p>
+                          <p className="text-xs text-slate-500 mt-1 truncate">
+                            <span>{formatDateIST(trf.transferDate, language)}</span>
+                            <span> • </span>
+                            <span className="uppercase">
+                              {formatTransferModeLabel(trf.transferMode, isHindi)}
+                            </span>
+                          </p>
+                        </div>
+
+                        {/* Right: Amount & Recipient Account/Name */}
+                        <div className="text-right flex-shrink-0 max-w-[42%]">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <p className="text-base font-black text-slate-900 tracking-tight">
+                              {formatINR(trf.amountPaise)}
+                            </p>
+                            {trf.syncStatus !== 'synced' && (
+                              <span
+                                className={`inline-block w-2 h-2 rounded-full flex-shrink-0 ${
+                                  trf.syncStatus === 'failed'
+                                    ? 'bg-rose-500'
+                                    : 'bg-amber-400 animate-pulse'
+                                }`}
+                                title={trf.syncStatus}
+                              />
+                            )}
+                          </div>
+                          {hasPurpose && (
+                            <p className="text-[11px] text-slate-500 mt-1 truncate">
+                              {trf.toAccountName}
+                            </p>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
             ))
@@ -987,9 +987,20 @@ export default function BankTransfersView({
                   <p className="text-3xl font-black text-indigo-950">
                     {formatINR(selectedTransfer.amountPaise, selectedTransfer.amountPaise % 100 !== 0)}
                   </p>
-                  <p className="text-sm font-bold text-indigo-900 mt-2">
-                    {selectedTransfer.toAccountName}
-                  </p>
+                  {selectedTransfer.notes?.trim() ? (
+                    <>
+                      <p className="text-sm font-bold text-slate-900 mt-2">
+                        {selectedTransfer.notes}
+                      </p>
+                      <p className="text-xs font-semibold text-indigo-700 mt-0.5">
+                        {selectedTransfer.toAccountName}
+                      </p>
+                    </>
+                  ) : (
+                    <p className="text-sm font-bold text-indigo-900 mt-2">
+                      {selectedTransfer.toAccountName}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2.5 text-xs">

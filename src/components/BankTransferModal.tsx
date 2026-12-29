@@ -48,6 +48,8 @@ export default function BankTransferModal({
 
   // Quick inline account creation modal
   const [isAccountsModalOpen, setIsAccountsModalOpen] = useState(false);
+  // Controls suggestion dropdown visibility on the single autocomplete input
+  const [showSuggestions, setShowSuggestions] = useState(false);
 
   useEffect(() => {
     setMounted(true);
@@ -57,6 +59,7 @@ export default function BankTransferModal({
     let cancelled = false;
     if (!isOpen) return;
     setError(null);
+    setShowSuggestions(false);
     if (editingTransfer) {
       setAmountRupees((editingTransfer.amountPaise / 100).toString());
       setTransferMode(editingTransfer.transferMode || 'bank_transfer');
@@ -85,7 +88,7 @@ export default function BankTransferModal({
     } else {
       setAmountRupees('');
       setTransferMode('bank_transfer');
-      setToAccountName(accounts[0]?.name || '');
+      setToAccountName('');
       setTransferDate(getTodayIST());
       setReferenceNo('');
       setNotes('');
@@ -96,16 +99,16 @@ export default function BankTransferModal({
     };
   }, [isOpen, editingTransfer]);
 
-  // Keep options inclusive of historical names even if a saved account was later deleted
-  const toOptions = useMemo(() => {
-    const list = accounts.map((a) => ({
-      value: a.name,
-      label: formatBankAccountLabel(a),
-    }));
-    if (toAccountName && !list.some((o) => o.value.toLowerCase() === toAccountName.toLowerCase())) {
-      list.unshift({ value: toAccountName, label: toAccountName });
-    }
-    return list;
+  const suggestedAccounts = useMemo(() => {
+    const q = toAccountName.trim().toLowerCase();
+    if (!q) return accounts;
+    return accounts.filter((a) => {
+      const haystack = [a.name, a.bankName, a.accountLast4, a.upiId]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
   }, [accounts, toAccountName]);
 
   if (!isOpen || !mounted) return null;
@@ -146,15 +149,6 @@ export default function BankTransferModal({
       (a) => a.name.toLowerCase() === toAccountName.trim().toLowerCase()
     );
 
-    if (!editingTransfer && !toAccountObj) {
-      setError(
-        isHindi
-          ? 'कृपया पहले "नया खाता" से एक सेव किया हुआ बैंक खाता जोड़ें और चुनें।'
-          : 'Please add and select a saved bank account first.'
-      );
-      return;
-    }
-
     setIsSaving(true);
     setError(null);
 
@@ -171,7 +165,7 @@ export default function BankTransferModal({
           transferMode,
           fromAccountId: editingTransfer.fromAccountId,
           fromAccountName: resolvedFromAccountName,
-          toAccountId: toAccountObj?.clientUuid || editingTransfer.toAccountId,
+          toAccountId: toAccountObj?.clientUuid,
           toAccountName: toAccountName.trim(),
           transferDate,
           referenceNo: referenceNo.trim() || undefined,
@@ -286,31 +280,97 @@ export default function BankTransferModal({
                   className="w-full pl-11 pr-4 py-3 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white rounded-2xl text-2xl font-black text-slate-900 tracking-tight outline-none transition-colors"
                 />
               </div>
+            </div>
 
-              <div className="flex items-center gap-1.5 mt-2 flex-wrap">
-                {[1000, 5000, 10000, 50000].map((chip) => (
-                  <button
-                    key={chip}
-                    type="button"
-                    onClick={() => {
-                      const current = parseFloat(amountRupees) || 0;
-                      setAmountRupees((current + chip).toString());
-                    }}
-                    className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 rounded-xl text-xs font-bold transition-all active:scale-95"
-                  >
-                    +₹{chip.toLocaleString('en-IN')}
-                  </button>
-                ))}
-                {amountRupees && (
-                  <button
-                    type="button"
-                    onClick={() => setAmountRupees('')}
-                    className="px-2 py-1 text-[11px] font-bold text-slate-400 hover:text-rose-600 ml-auto"
-                  >
-                    {isHindi ? 'साफ करें' : 'Clear'}
-                  </button>
-                )}
+            {/* What is it for (Purpose / Reason — first field after amount) */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">
+                {isHindi ? 'यह किसलिए है? (कारण / उद्देश्य)' : 'What is it for?'}
+              </label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder={
+                  isHindi
+                    ? 'उदा: सरिया पेमेंट, इंजीनियर एडवांस, सेल्फ ट्रांसफर...'
+                    : 'e.g. Steel payment, engineer advance, self transfer...'
+                }
+                className="w-full h-[44px] px-3.5 py-2.5 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white rounded-2xl text-sm font-semibold text-slate-900 outline-none"
+              />
+            </div>
+
+            {/* Recipient Account (Single smart autocomplete input: suggests saved accounts while typing, keeps plain text if none match) */}
+            <div className="relative">
+              <div className="flex items-center justify-between mb-1 gap-2">
+                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                  {isHindi ? 'किस खाते / व्यक्ति को (To Account) *' : 'To Account / Name *'}
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setIsAccountsModalOpen(true)}
+                  className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isHindi ? 'खाता सेव करें' : 'Save Account'}</span>
+                </button>
               </div>
+
+              <input
+                type="text"
+                required
+                autoComplete="off"
+                value={toAccountName}
+                onFocus={() => setShowSuggestions(true)}
+                onBlur={() => setShowSuggestions(false)}
+                onChange={(e) => {
+                  setToAccountName(e.target.value);
+                  setShowSuggestions(true);
+                }}
+                placeholder={
+                  isHindi
+                    ? 'नाम या खाता लिखें (उदा: Rahul, SBI Savings...)'
+                    : 'Type name or account (e.g. Rahul, SBI Savings...)'
+                }
+                className="w-full h-[44px] px-3.5 py-2.5 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white rounded-2xl text-sm font-bold text-slate-900 outline-none"
+              />
+
+              {showSuggestions && suggestedAccounts.length > 0 && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white border border-slate-200 rounded-2xl shadow-xl max-h-44 overflow-y-auto py-1">
+                  {suggestedAccounts.map((acc) => {
+                    const isExact =
+                      acc.name.toLowerCase() === toAccountName.trim().toLowerCase();
+                    return (
+                      <button
+                        key={acc.clientUuid}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setToAccountName(acc.name);
+                          setShowSuggestions(false);
+                        }}
+                        className={`w-full px-3.5 py-2.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                          isExact
+                            ? 'bg-indigo-50 text-indigo-900'
+                            : 'hover:bg-slate-50 text-slate-800'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">
+                            {formatBankAccountLabel(acc)}
+                          </div>
+                          {(acc.bankName || acc.upiId) && (
+                            <div className="text-[10px] text-slate-500 truncate">
+                              {[acc.bankName, acc.upiId].filter(Boolean).join(' • ')}
+                            </div>
+                          )}
+                        </div>
+                        {isExact && <Check className="w-3.5 h-3.5 text-indigo-600 flex-shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Transfer Mode Selector: Bank / UPI / Cheque */}
@@ -347,95 +407,17 @@ export default function BankTransferModal({
               </div>
             </div>
 
-            {/* Recipient Account (From is automatically Soul Dive Main Account behind the scenes) */}
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                  {isHindi ? 'किस खाते में (To Account) *' : 'To Account *'}
-                </label>
-                <button
-                  type="button"
-                  onClick={() => setIsAccountsModalOpen(true)}
-                  className="text-xs font-bold text-indigo-600 hover:text-indigo-800 flex items-center gap-0.5"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isHindi ? 'नया खाता' : 'Add Account'}</span>
-                </button>
-              </div>
-              {toOptions.length > 0 ? (
-                <select
-                  required
-                  value={toAccountName}
-                  onChange={(e) => setToAccountName(e.target.value)}
-                  className="w-full h-[44px] px-3.5 py-2.5 bg-slate-50 border-2 border-slate-200 focus:border-indigo-500 focus:bg-white rounded-2xl text-sm font-bold text-slate-900 outline-none"
-                >
-                  <option value="">{isHindi ? '— खाता चुनें —' : '— Select Account —'}</option>
-                  {toOptions.map((o) => (
-                    <option key={o.value} value={o.value}>
-                      {o.label}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setIsAccountsModalOpen(true)}
-                  className="w-full h-[44px] px-3.5 rounded-2xl border-2 border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 text-indigo-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>
-                    {isHindi
-                      ? 'कोई खाता नहीं जुड़ा — पहले बैंक खाता जोड़ें'
-                      : 'No saved accounts — Tap to add bank account'}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            {/* Date & UTR (stacked on mobile so iOS date picker never overlaps Ref No.) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="min-w-0">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {isHindi ? 'तारीख *' : 'Transfer Date *'}
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={transferDate}
-                  onChange={(e) => setTransferDate(e.target.value)}
-                  className="block w-full min-w-0 max-w-full h-[42px] appearance-none px-3 py-2 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none"
-                />
-              </div>
-
-              <div className="min-w-0">
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {transferMode === 'upi'
-                    ? isHindi ? 'UPI रेफरेंस / UTR नं.' : 'UPI Ref / UTR No.'
-                    : transferMode === 'cheque'
-                    ? isHindi ? 'चेक नं. (Cheque No.)' : 'Cheque No.'
-                    : isHindi ? 'UTR / रेफरेंस नं.' : 'UTR / Ref No.'}
-                </label>
-                <input
-                  type="text"
-                  value={referenceNo}
-                  onChange={(e) => setReferenceNo(e.target.value)}
-                  placeholder={isHindi ? 'वैकल्पिक' : 'Optional'}
-                  className="block w-full min-w-0 max-w-full h-[42px] px-3 py-2 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold text-slate-900 outline-none"
-                />
-              </div>
-            </div>
-
-            {/* Notes */}
-            <div>
+            {/* Transfer Date */}
+            <div className="min-w-0">
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isHindi ? 'नोट / कारण (वैकल्पिक)' : 'Notes (optional)'}
+                {isHindi ? 'तारीख *' : 'Transfer Date *'}
               </label>
               <input
-                type="text"
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder={isHindi ? 'उदा: सेल्फ ट्रांसफर, FD से चालू खाता...' : 'e.g. Self transfer, working capital...'}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-semibold text-slate-900 outline-none"
+                type="date"
+                required
+                value={transferDate}
+                onChange={(e) => setTransferDate(e.target.value)}
+                className="block w-full min-w-0 max-w-full h-[42px] appearance-none px-3 py-2 bg-slate-50 border border-slate-300 focus:border-indigo-500 focus:bg-white rounded-xl text-xs font-bold text-slate-900 outline-none"
               />
             </div>
 
@@ -493,7 +475,7 @@ export default function BankTransferModal({
 
             <button
               type="submit"
-              disabled={isSaving || isCompressing || (!editingTransfer && toOptions.length === 0)}
+              disabled={isSaving || isCompressing}
               className="w-full py-3.5 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-indigo-600/20 active:scale-98 transition-all disabled:opacity-50"
             >
               <Check className="w-5 h-5 stroke-[2.5px]" />
@@ -514,6 +496,7 @@ export default function BankTransferModal({
         accounts={accounts}
         onSaved={(newAcc) => {
           setToAccountName(newAcc.name);
+          setShowSuggestions(false);
           setIsAccountsModalOpen(false);
         }}
       />
